@@ -1,7 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod archive;
-mod disgen;
 mod layout;
 mod media;
 mod timeline;
@@ -37,18 +36,15 @@ fn main() -> eframe::Result {
                 s.spacing.item_spacing = egui::vec2(8., 7.);
                 s.spacing.button_padding = egui::vec2(10., 6.);
             });
-            let remembered = cc
-                .storage
-                .and_then(|s| s.get_string(LAST_FILE))
-                .map(PathBuf::from);
             Ok(Box::new(Explorer::new(
                 std::env::args_os().nth(1).map(PathBuf::from),
-                remembered,
+                cc.storage,
             )))
         }),
     )
 }
 const LAST_FILE: &str = "last_gedcom_path";
+const LAST_PERSON: &str = "last_gedcom_person";
 #[derive(Default)]
 struct Explorer {
     db: Archive,
@@ -60,7 +56,6 @@ struct Explorer {
     layout: layout::Layout,
     side_depth: usize,
     gallery: media::Gallery,
-    disgen: Option<disgen::Disgen>,
     timeline: timeline::Timeline,
     camera: tree::Camera,
     transition: Option<tree::Transition>,
@@ -68,10 +63,24 @@ struct Explorer {
     forward: Vec<String>,
 }
 impl Explorer {
-    fn new(argument: Option<PathBuf>, remembered: Option<PathBuf>) -> Self {
+    fn new(argument: Option<PathBuf>, storage: Option<&dyn eframe::Storage>) -> Self {
         let mut app = Self::default();
-        if let Some(path) = argument.or(remembered) {
-            app.open(path);
+        let remembered = storage
+            .and_then(|s| s.get_string(LAST_FILE))
+            .map(PathBuf::from);
+        if let Some(path) = argument.as_ref().or(remembered.as_ref()) {
+            let same_archive = remembered.as_ref().is_some_and(|saved| {
+                path == saved
+                    || std::fs::canonicalize(path)
+                        .ok()
+                        .is_some_and(|p| Some(p) == std::fs::canonicalize(saved).ok())
+            });
+            let person = if same_archive {
+                storage.and_then(|s| s.get_string(LAST_PERSON))
+            } else {
+                None
+            };
+            app.open(path.clone(), person.as_deref());
         } else if Path::new("data").is_dir() {
             app.open_folder(Path::new("data"));
         }
@@ -80,49 +89,52 @@ impl Explorer {
     fn choose_file(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
             .set_title("Välj din GEDCOM-fil")
-            .add_filter("GEDCOM", &["ged"])
+            .add_filter("GEDCOM", &["ged", "zip"])
             .pick_file()
         {
-            self.open(path);
+            self.open(path, None);
         }
     }
     fn open_folder(&mut self, dir: &Path) {
         let candidates = discover(dir);
         if candidates.is_empty() {
-            self.error = Some(
-                "Mappen innehåller ingen GEDCOM-fil. Välj en mapp med en uppackad .ged-fil.".into(),
-            );
+            self.error = Some("Välj en GEDCOM-fil eller en zipfil med en GEDCOM-export.".into());
             return;
         }
         for path in candidates {
-            if self.open(path) {
+            if self.open(path, None) {
                 return;
             }
         }
     }
-    fn open(&mut self, path: PathBuf) -> bool {
-        match Archive::read(&path) {
-            Ok(db) => {
-                let (disgen, mut error) = match disgen::Disgen::open(&path, &db) {
-                    Ok(data) => (data, None),
-                    Err(message) => (None, Some(message)),
-                };
-                let gallery = disgen
-                    .as_ref()
-                    .map(media::Gallery::load)
-                    .transpose()
-                    .unwrap_or_else(|_| {
-                        error = Some("Disgen-bilderna kunde inte läsas.".into());
-                        None
-                    })
-                    .unwrap_or_default();
+    fn open(&mut self, path: PathBuf, preferred_person: Option<&str>) -> bool {
+        let zipped = path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
+        let opened = if zipped {
+            media::Gallery::from_zip(&path)
+        } else {
+            Archive::read(&path).map(|db| (db, media::Gallery::default()))
+        };
+        match opened {
+            Ok((db, mut gallery)) => {
+                if !zipped {
+                    if let Some(root) = path.parent() {
+                        gallery.add_gedcom(&db, |relative| {
+                            let file = root.join(relative);
+                            file.is_file().then_some(file)
+                        });
+                    }
+                }
+                let selected = preferred_person
+                    .filter(|id| db.people.contains_key(*id))
+                    .unwrap_or(&db.home)
+                    .to_owned();
                 *self = Self {
-                    layout: layout::Layout::build(&db, &db.home),
-                    disgen,
+                    layout: layout::Layout::build(&db, &selected),
                     gallery,
-                    error,
                     hits: db.order.clone(),
-                    selected: db.home.clone(),
+                    selected,
                     db,
                     file: Some(std::path::absolute(&path).unwrap_or(path)),
                     ..Default::default()
@@ -275,6 +287,7 @@ impl eframe::App for Explorer {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         if let Some(path) = self.file.as_deref().and_then(Path::to_str) {
             storage.set_string(LAST_FILE, path.to_owned());
+            storage.set_string(LAST_PERSON, self.selected.clone());
         }
     }
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
@@ -304,13 +317,6 @@ impl eframe::App for Explorer {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Öppna GEDCOM…").clicked() {
                             self.choose_file();
-                        }
-                        if ui.button("Öppna Disgen-mapp…").clicked()
-                            && let Some(dir) = rfd::FileDialog::new()
-                                .set_title("Välj mappen med ditt släktarkiv")
-                                .pick_folder()
-                        {
-                            self.open_folder(&dir);
                         }
                     });
                 });
@@ -409,7 +415,7 @@ impl eframe::App for Explorer {
                                     .color(INK),
                             );
                             self.gallery.show(ui, &p.id);
-                            self.timeline.show(ui, self.disgen.as_ref(), p);
+                            self.timeline.show(ui, &self.db, p);
                             let siblings: std::collections::BTreeSet<_> = p
                                 .origins
                                 .iter()
@@ -439,7 +445,7 @@ impl eframe::App for Explorer {
                 if self.file.is_none() {
                     egui::Frame::NONE.inner_margin(20).show(ui, |ui| {
                         heading(ui, "Öppna ett släktarkiv");
-                        ui.label("Välj ”Öppna Disgen-mapp…” för ett uppackat Disgen-arkiv eller ”Öppna GEDCOM…” för en .ged-fil.");
+                        ui.label("Välj en GEDCOM-fil eller en zipfil med en GEDCOM-export.");
                     });
                     return;
                 }
@@ -447,15 +453,15 @@ impl eframe::App for Explorer {
                 egui::Frame::NONE.inner_margin(10).show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(title("Släktträd", 22.));
-                        if history_arrow(ui,!self.back.is_empty(),false,"Bakåt") {
-                            let id=self.back.pop().unwrap();
+                        if history_arrow(ui, !self.back.is_empty(), false, "Bakåt") {
+                            let id = self.back.pop().unwrap();
                             self.forward.push(self.selected.clone());
-                            self.navigate(id,false);
+                            self.navigate(id, false);
                         }
-                        if history_arrow(ui,!self.forward.is_empty(),true,"Framåt") {
-                            let id=self.forward.pop().unwrap();
+                        if history_arrow(ui, !self.forward.is_empty(), true, "Framåt") {
+                            let id = self.forward.pop().unwrap();
                             self.back.push(self.selected.clone());
-                            self.navigate(id,false);
+                            self.navigate(id, false);
                         }
                         ui.separator();
                         let previous = self.side_depth;
@@ -469,22 +475,26 @@ impl eframe::App for Explorer {
                             });
                         if self.side_depth != previous {
                             self.transition = None;
-                            self.layout = layout::Layout::with_side_groups(&self.db, &self.selected, self.side_depth);
+                            self.layout = layout::Layout::with_side_groups(
+                                &self.db,
+                                &self.selected,
+                                self.side_depth,
+                            );
                         }
                         if ui.button("−").on_hover_text("Zooma ut").clicked() {
-                            self.transition=None;
+                            self.transition = None;
                             self.camera.zoom(0.8, egui::Vec2::ZERO);
                         }
                         ui.label(format!("{:.0} %", self.camera.scale * 100.));
                         if ui.button("+").on_hover_text("Zooma in").clicked() {
-                            self.transition=None;
+                            self.transition = None;
                             self.camera.zoom(1.25, egui::Vec2::ZERO);
                         }
                         if ui.button("Anpassa zoom").clicked() {
                             fit = true;
                         }
                         if ui.button("Centrera").clicked() {
-                            self.transition=None;
+                            self.transition = None;
                             self.camera.focus();
                         }
                     });
@@ -529,12 +539,43 @@ mod tests {
     }
 
     #[test]
+    fn restores_last_person_only_in_the_remembered_archive() {
+        #[derive(Default)]
+        struct Storage(std::collections::HashMap<String, String>);
+        impl eframe::Storage for Storage {
+            fn get_string(&self, key: &str) -> Option<String> {
+                self.0.get(key).cloned()
+            }
+            fn set_string(&mut self, key: &str, value: String) {
+                self.0.insert(key.into(), value);
+            }
+            fn flush(&mut self) {}
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.ged");
+        let other = dir.path().join("other.ged");
+        std::fs::write(&path, "0 HEAD\n1 _HOME @A@\n0 @A@ INDI\n0 @B@ INDI").unwrap();
+        std::fs::copy(&path, &other).unwrap();
+        let mut storage = Storage::default();
+        let mut app = Explorer::new(Some(path.clone()), None);
+        app.select("@B@".into());
+        eframe::App::save(&mut app, &mut storage);
+        let reopened = Explorer::new(None, Some(&storage));
+        assert_eq!(reopened.selected, "@B@");
+        assert!(reopened.layout.positions.contains_key("@B@"));
+        assert!(reopened.back.is_empty());
+        assert_eq!(Explorer::new(Some(other), Some(&storage)).selected, "@A@");
+        std::fs::write(path, "0 @A@ INDI").unwrap();
+        assert_eq!(Explorer::new(None, Some(&storage)).selected, "@A@");
+    }
+
+    #[test]
     #[ignore = "kräver en lokal GEDCOM-fil i data/"]
     fn local_archive() {
         let mut app = Explorer::default();
         app.open_folder(Path::new("data"));
         assert!(app.file.as_ref().is_some_and(|p| p.is_absolute()));
-        let reopened = Explorer::new(None, app.file.clone());
+        let reopened = Explorer::new(app.file.clone(), None);
         assert_eq!(app.file, reopened.file);
         assert_eq!(app.db.people.len(), reopened.db.people.len());
         assert!(app.file.is_some());

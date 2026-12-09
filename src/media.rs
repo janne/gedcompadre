@@ -1,4 +1,3 @@
-use crate::disgen::Disgen;
 use eframe::egui;
 
 use std::{
@@ -17,6 +16,7 @@ struct LoadingImage {
 #[derive(Default)]
 pub struct Gallery {
     by_person: HashMap<String, Vec<Item>>,
+    temporary_files: Option<tempfile::TempDir>,
     selected: String,
     index: usize,
     preview: Option<Result<egui::TextureHandle, String>>,
@@ -24,40 +24,130 @@ pub struct Gallery {
     loading: Option<LoadingImage>,
 }
 impl Gallery {
-    pub fn load(data: &Disgen) -> rusqlite::Result<Self> {
-        let mut gallery = Self::default();
-        let dir = data.root.join("DgPic");
-        let files: HashMap<_, _> = std::fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-            .map(|e| (e.file_name().to_string_lossy().to_lowercase(), e.path()))
+    pub fn add_gedcom(
+        &mut self,
+        db: &crate::archive::Archive,
+        mut resolve: impl FnMut(&Path) -> Option<PathBuf>,
+    ) {
+        for person in db.people.values() {
+            let family_media = person
+                .households
+                .iter()
+                .filter_map(|id| db.families.get(id))
+                .flat_map(|f| &f.media);
+            for reference in person.media.iter().chain(family_media) {
+                let name = reference.file.replace('\\', "/");
+                let relative = Path::new(&name);
+                if !relative.components().all(|c| {
+                    matches!(
+                        c,
+                        std::path::Component::Normal(_) | std::path::Component::CurDir
+                    )
+                }) || !matches!(extension(relative).as_str(), "jpg" | "jpeg" | "png" | "wav")
+                {
+                    continue;
+                }
+                if let Some(path) = resolve(relative) {
+                    let items = self.by_person.entry(person.id.clone()).or_default();
+                    if !items.iter().any(|i| {
+                        i.path == path
+                            && (reference.title.is_empty() || i.caption == reference.title)
+                    }) {
+                        let caption = if reference.title.is_empty() {
+                            relative
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned()
+                        } else {
+                            reference.title.clone()
+                        };
+                        items.push(Item { path, caption });
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn from_zip(path: &Path) -> Result<(crate::archive::Archive, Self), String> {
+        use std::{fs::File, io::Read};
+        let fail = |e: std::io::Error| format!("Zipfilen kunde inte läsas. {e}");
+        let mut zip = zip::ZipArchive::new(File::open(path).map_err(fail)?)
+            .map_err(|e| format!("Ogiltig zipfil. {e}"))?;
+        let mut documents = zip
+            .file_names()
+            .filter(|n| !n.starts_with("__MACOSX/") && n.to_lowercase().ends_with(".ged"));
+        let name = documents
+            .next()
+            .ok_or("Zipfilen saknar en GEDCOM-fil.")?
+            .to_owned();
+        if documents.next().is_some() {
+            return Err(
+                "Zipfilen innehåller flera GEDCOM-filer. Packa upp den och välj en av dem.".into(),
+            );
+        }
+        drop(documents);
+        let mut input = String::new();
+        const MAX_GED: u64 = 512 << 20;
+        zip.by_name(&name)
+            .map_err(|e| e.to_string())?
+            .take(MAX_GED + 1)
+            .read_to_string(&mut input)
+            .map_err(|_| "GEDCOM-filen kunde inte läsas som UTF-8.")?;
+        if input.len() as u64 > MAX_GED {
+            return Err("GEDCOM-filen är för stor.".into());
+        }
+        let db = crate::archive::parse(&input)?;
+        drop(input);
+        let root = Path::new(&name).parent().unwrap_or(Path::new(""));
+        let dir = tempfile::tempdir().map_err(fail)?;
+        let mut files = HashMap::new();
+        let key_for = |relative: &Path| {
+            root.join(relative)
+                .components()
+                .collect::<PathBuf>()
+                .to_string_lossy()
+                .replace('\\', "/")
+                .to_lowercase()
+        };
+        let wanted: std::collections::HashSet<_> = db
+            .people
+            .values()
+            .flat_map(|p| &p.media)
+            .chain(db.families.values().flat_map(|f| &f.media))
+            .map(|r| key_for(Path::new(&r.file.replace('\\', "/"))))
             .collect();
-        let mut q=data.db.prepare("SELECT n.OwnerId,m.Path,COALESCE(NULLIF(m.Caption,''),m.AltText,'') FROM Notes n JOIN Multimedia m ON m.NoteId=n.NoteId WHERE m.LocalFile=1 ORDER BY n.OwnerId,m.Preferred DESC,n.SortOrder,n.NoteId")?;
-        let mut rows = q.query([])?;
-        while let Some(row) = rows.next()? {
-            let Some(person_id) = data.people.get(&row.get::<_, i64>(0)?) else {
-                continue;
-            };
-            let name: String = row.get(1)?;
-            let Some(path) = files.get(&name.to_lowercase()) else {
-                continue;
-            };
-            if !matches!(extension(path).as_str(), "jpg" | "jpeg" | "png" | "wav") {
+        let mut remaining = 2_u64 << 30;
+        for i in 0..zip.len() {
+            let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
+            let key = entry.name().to_lowercase();
+            let ext = extension(Path::new(&key));
+            if !wanted.contains(&key) || !matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "wav") {
                 continue;
             }
-            gallery
-                .by_person
-                .entry(person_id.clone())
-                .or_default()
-                .push(Item {
-                    path: path.clone(),
-                    caption: row.get(2)?,
-                });
+            // Only our own numeric filenames are ever written to disk.
+            let dest = dir.path().join(format!("{i}.{ext}"));
+            let limit = remaining.min(256 << 20);
+            if entry.size() > limit {
+                return Err("Mediefilerna i zipfilen är för stora.".into());
+            }
+            let size = std::io::copy(
+                &mut (&mut entry).take(limit + 1),
+                &mut File::create(&dest).map_err(fail)?,
+            )
+            .map_err(fail)?;
+            if size > limit {
+                return Err("Mediefilerna i zipfilen är för stora.".into());
+            }
+            remaining -= size;
+            files.insert(key, dest);
         }
-        Ok(gallery)
+        let mut gallery = Self::default();
+        gallery.add_gedcom(&db, |relative| files.get(&key_for(relative)).cloned());
+        gallery.temporary_files = Some(dir);
+        Ok((db, gallery))
     }
+
     pub fn show(&mut self, ui: &mut egui::Ui, id: &str) {
         if self.selected != id {
             self.selected = id.to_owned();
@@ -208,20 +298,37 @@ fn open_audio(path: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
     #[test]
-    #[ignore = "kräver det lokala Disgen-arkivet med bilder"]
-    fn reads_disgen_photos() {
-        let path = crate::archive::discover(Path::new("data"))
-            .into_iter()
-            .next()
-            .unwrap();
-        let db = crate::archive::Archive::read(&path).unwrap();
-        let gallery = Gallery::load(&Disgen::open(&path, &db).unwrap().unwrap()).unwrap();
-        let home = &gallery.by_person[&db.home];
-        let first = home
+    #[ignore = "kräver den lokala GEDCOM-exporten med mediefiler"]
+    fn opens_local_gedcom_zip_with_media() {
+        let path = Path::new("data/GEDCOM 2026-12-09.zip");
+        let (db, gallery) = Gallery::from_zip(path).unwrap();
+        let events = db
+            .people
+            .values()
+            .flat_map(|p| &p.events)
+            .chain(db.families.values().flat_map(|f| &f.events));
+        assert_eq!(events.clone().filter(|e| e.label == "Vigsel").count(), 9485);
+        assert_eq!(
+            events.clone().map(|e| e.sources.len()).sum::<usize>(),
+            107486
+        );
+        assert_eq!(db.sources.len(), 302);
+        let files: std::collections::HashSet<_> = gallery
+            .by_person
+            .values()
+            .flatten()
+            .map(|item| &item.path)
+            .collect();
+        assert_eq!(files.iter().filter(|p| extension(p) == "jpg").count(), 345);
+        assert_eq!(files.iter().filter(|p| extension(p) == "wav").count(), 2);
+        let first = db
+            .order
             .iter()
+            .filter_map(|id| gallery.by_person.get(id))
+            .flatten()
             .find(|item| extension(&item.path) == "jpg")
             .unwrap();
-        let preview = load_texture(&egui::Context::default(), &first.path).unwrap();
-        assert!(preview.size()[0] > 0 && preview.size()[1] > 0);
+        let texture = load_texture(&egui::Context::default(), &first.path).unwrap();
+        assert!(texture.size()[0] > 0);
     }
 }

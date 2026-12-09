@@ -8,8 +8,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "accesskit", "persistence"] }
 rfd = "0.15"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
-url = "2"
+tempfile = "3"
+zip = { version = "4", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.31", default-features = false, features = ["x11", "wayland"] }

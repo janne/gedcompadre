@@ -14,9 +14,15 @@ pub struct Person {
     pub name: String,
     pub sex: Option<char>,
     pub events: Vec<Event>,
+    pub media: Vec<MediaRef>,
     pub origins: Vec<String>,
     pub households: Vec<String>,
     search: String,
+}
+#[derive(Default)]
+pub struct MediaRef {
+    pub file: String,
+    pub title: String,
 }
 #[derive(Default)]
 pub struct Event {
@@ -24,6 +30,8 @@ pub struct Event {
     pub date: String,
     pub place: String,
     pub detail: String,
+    pub notes: Vec<String>,
+    pub sources: Vec<Citation>,
 }
 impl Person {
     pub fn lifespan(&self, today: NaiveDate) -> String {
@@ -137,11 +145,15 @@ impl DateSpan {
 }
 #[derive(Default)]
 pub struct Family {
+    pub events: Vec<Event>,
+    pub media: Vec<MediaRef>,
     pub adults: Vec<String>,
     pub children: Vec<String>,
 }
 #[derive(Default)]
 pub struct Archive {
+    pub sources: HashMap<String, String>,
+    pub notes: HashMap<String, String>,
     pub people: HashMap<String, Person>,
     pub families: HashMap<String, Family>,
     pub order: Vec<String>,
@@ -152,122 +164,237 @@ fn add(list: &mut Vec<String>, id: &str) {
         list.push(id.to_owned());
     }
 }
-fn split(s: &str) -> (&str, &str) {
-    s.split_once(char::is_whitespace)
-        .map_or((s, ""), |(a, b)| (a, b.trim_start()))
+#[derive(Default)]
+pub struct Citation {
+    pub source: String,
+    pub page: String,
+    pub quote: String,
 }
-enum Record {
-    Header,
-    Person(String),
-    Family(String),
-    Other,
+
+struct Line<'a> {
+    level: usize,
+    tag: &'a str,
+    value: &'a str,
 }
-pub fn parse(input: &str) -> Result<Archive, String> {
-    let mut db = Archive::default();
-    let mut record = Record::Other;
-    let mut event = None;
-    for line in input.trim_start_matches('\u{feff}').lines() {
-        let (level, rest) = split(line.trim());
-        let (tag, value) = split(rest);
-        if level == "0" {
-            event = None;
-            record = match (tag, value) {
-                ("HEAD", _) => Record::Header,
-                (id, "INDI") => {
-                    if db
-                        .people
-                        .insert(
-                            id.into(),
-                            Person {
-                                id: id.into(),
-                                ..Default::default()
-                            },
-                        )
-                        .is_some()
-                    {
-                        return Err("Filen innehåller dubbla person-ID:n.".into());
-                    }
-                    db.order.push(id.into());
-                    Record::Person(id.into())
-                }
-                (id, "FAM") => {
-                    db.families.entry(id.to_owned()).or_default();
-                    Record::Family(id.into())
-                }
-                _ => Record::Other,
-            };
-            continue;
+
+// A field owns all following lines up to the next sibling.
+fn fields<'a, 'b>(
+    mut lines: &'b [Line<'a>],
+) -> impl Iterator<Item = (&'b Line<'a>, &'b [Line<'a>])> {
+    std::iter::from_fn(move || {
+        let (field, rest) = lines.split_first()?;
+        let end = rest
+            .iter()
+            .position(|l| l.level <= field.level)
+            .unwrap_or(rest.len());
+        let (children, next) = rest.split_at(end);
+        lines = next;
+        Some((field, children))
+    })
+}
+
+fn text(field: &Line, children: &[Line]) -> String {
+    let mut value = field.value.to_owned();
+    for (line, _) in fields(children) {
+        match line.tag {
+            "CONT" => value.push('\n'),
+            "CONC" => {}
+            _ => continue,
         }
-        match &record {
-            Record::Header if (level, tag) == ("1", "_HOME") => db.home = value.into(),
-            Record::Person(id) => {
-                let p = db.people.get_mut(id).unwrap();
-                if level == "1" {
-                    event = None;
-                    match tag {
-                        "NAME" if p.name.is_empty() => {
-                            p.name = value
-                                .replace('/', " ")
-                                .split_whitespace()
-                                .collect::<Vec<_>>()
-                                .join(" ")
-                        }
-                        "SEX" => {
-                            p.sex = match value {
-                                "M" => Some('M'),
-                                "F" => Some('F'),
-                                _ => None,
-                            }
-                        }
-                        "FAMC" => add(&mut p.origins, value),
-                        "FAMS" => add(&mut p.households, value),
-                        _ => {
-                            let label = match tag {
-                                "BIRT" => "Födelse",
-                                "DEAT" => "Död",
-                                "CHR" | "BAPM" => "Dop",
-                                "BURI" => "Begravning",
-                                "ADOP" => "Adoption",
-                                "RESI" => "Bosättning",
-                                "OCCU" => "Yrke",
-                                "EVEN" => "Händelse",
-                                _ => continue,
-                            };
-                            event = Some(p.events.len());
-                            p.events.push(Event {
-                                label,
-                                detail: if value == "Y" {
-                                    String::new()
-                                } else {
-                                    value.into()
-                                },
-                                ..Default::default()
-                            });
-                        }
-                    }
-                } else if level == "2"
-                    && let Some(i) = event
-                {
-                    let e = &mut p.events[i];
-                    match tag {
-                        "DATE" => e.date = swedish_date(value),
-                        "PLAC" => e.place = value.into(),
-                        "TYPE" => e.detail = value.into(),
-                        _ => {}
-                    }
-                }
-            }
-            Record::Family(id) if level == "1" => {
-                let f = db.families.get_mut(id).unwrap();
-                match tag {
-                    "HUSB" | "WIFE" => add(&mut f.adults, value),
-                    "CHIL" => add(&mut f.children, value),
-                    _ => {}
+        value.push_str(line.value);
+    }
+    value
+}
+
+fn citation(line: &Line, children: &[Line]) -> Citation {
+    let mut result = Citation {
+        source: text(line, children),
+        ..Default::default()
+    };
+    for (field, sub) in fields(children) {
+        match field.tag {
+            "PAGE" => result.page = text(field, sub),
+            "TEXT" => result.quote = text(field, sub),
+            "DATA" => {
+                for (quote, sub) in fields(sub).filter(|(l, _)| l.tag == "TEXT") {
+                    result.quote = text(quote, sub);
                 }
             }
             _ => {}
         }
     }
+    result
+}
+
+fn event(line: &Line, children: &[Line]) -> Option<Event> {
+    let label = match line.tag {
+        "BIRT" => "Födelse",
+        "DEAT" => "Död",
+        "CHR" | "BAPM" => "Dop",
+        "BURI" => "Begravning",
+        "ADOP" => "Adoption",
+        "RESI" => "Bosättning",
+        "OCCU" => "Yrke",
+        "EVEN" => "Händelse",
+        "MARR" => "Vigsel",
+        "DIV" => "Skilsmässa",
+        "EMIG" => "Utflyttning",
+        "IMMI" => "Inflyttning",
+        "NOTE" => "Textnotis",
+        "ENGA" => "Förlovning",
+        _ => return None,
+    };
+    let mut e = Event {
+        label,
+        detail: text(line, children),
+        ..Default::default()
+    };
+    if e.detail == "Y" && line.tag != "NOTE" {
+        e.detail.clear();
+    }
+    for (field, sub) in fields(children) {
+        match field.tag {
+            "DATE" => e.date = swedish_date(field.value),
+            "PLAC" => e.place = text(field, sub),
+            "TYPE" => {
+                if !e.detail.is_empty() {
+                    e.detail.push('\n');
+                }
+                e.detail.push_str(field.value);
+            }
+            "NOTE" => e.notes.push(text(field, sub)),
+            "SOUR" => e.sources.push(citation(field, sub)),
+            _ => {}
+        }
+    }
+    Some(e)
+}
+
+fn media(children: &[Line]) -> MediaRef {
+    let mut item = MediaRef::default();
+    for (field, sub) in fields(children) {
+        match field.tag {
+            "FILE" => {
+                item.file = field.value.into();
+                if let Some((title, sub)) = fields(sub).find(|(f, _)| f.tag == "TITL") {
+                    item.title = text(title, sub);
+                }
+            }
+            "TITL" => item.title = text(field, sub),
+            _ => {}
+        }
+    }
+    item
+}
+
+fn read_record(db: &mut Archive, record: &[Line]) -> Result<(), String> {
+    let Some((head, body)) = record.split_first() else {
+        return Ok(());
+    };
+    let id = head.tag;
+    let (kind, initial) = head.value.split_once(' ').unwrap_or((head.value, ""));
+    match kind {
+        "INDI" => {
+            let mut p = Person {
+                id: id.into(),
+                ..Default::default()
+            };
+            for (field, sub) in fields(body) {
+                match field.tag {
+                    "NAME" => {
+                        if p.name.is_empty() {
+                            p.name = field
+                                .value
+                                .replace('/', " ")
+                                .split_whitespace()
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                        }
+                        for (note, sub) in fields(sub).filter(|(n, _)| n.tag == "NOTE") {
+                            p.events.extend(event(note, sub));
+                        }
+                    }
+                    "SEX" => {
+                        p.sex = field
+                            .value
+                            .chars()
+                            .next()
+                            .filter(|s| matches!(s, 'F' | 'M'))
+                    }
+                    "FAMC" => add(&mut p.origins, field.value),
+                    "FAMS" => add(&mut p.households, field.value),
+                    "OBJE" => p.media.push(media(sub)),
+                    _ => p.events.extend(event(field, sub)),
+                }
+            }
+            if db.people.insert(id.into(), p).is_some() {
+                return Err("Filen innehåller dubbla person-ID:n.".into());
+            }
+            db.order.push(id.into());
+        }
+        "FAM" => {
+            let f = db.families.entry(id.into()).or_default();
+            for (field, sub) in fields(body) {
+                match field.tag {
+                    "HUSB" | "WIFE" => add(&mut f.adults, field.value),
+                    "CHIL" => add(&mut f.children, field.value),
+                    "OBJE" => f.media.push(media(sub)),
+                    _ => f.events.extend(event(field, sub)),
+                }
+            }
+        }
+        "SOUR" => {
+            let title = ["TITL", "ABBR", "AUTH"]
+                .iter()
+                .find_map(|tag| fields(body).find(|(f, _)| f.tag == *tag && !f.value.is_empty()));
+            if let Some((f, sub)) = title {
+                db.sources.insert(id.into(), text(f, sub));
+            }
+        }
+        "NOTE" => {
+            db.notes.insert(
+                id.into(),
+                text(
+                    &Line {
+                        level: 0,
+                        tag: "NOTE",
+                        value: initial,
+                    },
+                    body,
+                ),
+            );
+        }
+        _ if id == "HEAD" => {
+            if let Some((home, _)) = fields(body).find(|(f, _)| f.tag == "_HOME") {
+                db.home = home.value.into();
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub fn parse(input: &str) -> Result<Archive, String> {
+    let mut db = Archive::default();
+    let mut record = Vec::new();
+    for raw in input.trim_start_matches('\u{feff}').lines() {
+        let Some((level, rest)) = raw.trim_start().split_once(char::is_whitespace) else {
+            continue;
+        };
+        let Ok(level) = level.parse::<usize>() else {
+            continue;
+        };
+        let (tag, value) = rest
+            .trim_start()
+            .split_once(char::is_whitespace)
+            .unwrap_or((rest.trim(), ""));
+        if level == 0 {
+            read_record(&mut db, &record)?;
+            record.clear();
+        }
+        record.push(Line { level, tag, value });
+    }
+    read_record(&mut db, &record)?;
     if db.order.is_empty() {
         return Err("Filen innehåller inga läsbara GEDCOM-personposter.".into());
     }
@@ -361,7 +488,9 @@ pub fn discover(dir: &Path) -> Vec<PathBuf> {
             let p = entry.path();
             if kind.is_dir() {
                 paths.extend(discover(&p));
-            } else if kind.is_file() && p.extension().is_some_and(|s| s.eq_ignore_ascii_case("ged"))
+            } else if kind.is_file()
+                && p.extension()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("ged") || s.eq_ignore_ascii_case("zip"))
             {
                 paths.push(p);
             }
