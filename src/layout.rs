@@ -1,0 +1,578 @@
+use crate::archive::Archive;
+use eframe::egui::{Rect, Vec2, vec2};
+use std::collections::{HashMap, HashSet};
+
+pub const CARD: Vec2 = vec2(166., 76.);
+const DX: f32 = 190.;
+const DY: f32 = 132.;
+
+// Each step includes the nearer groups as well.
+pub const SIDE_GROUPS: [&str; 5] = [
+    "Syskon",
+    "Kusiner",
+    "Sysslingar",
+    "Fyrmänningar",
+    "Femmänningar",
+];
+const SIDE_CARD: [&str; 5] = ["Syskon", "Kusin", "Syssling", "Fyrmänning", "Femmänning"];
+
+#[derive(Default)]
+pub struct Layout {
+    pub positions: HashMap<String, Vec2>,
+    pub edges: Vec<[Vec2; 2]>,
+    pub ancestor_junctions: Vec<Vec2>,
+    pub family_edges: HashMap<String, std::ops::Range<usize>>,
+    pub bounds: Option<Rect>,
+    links: HashMap<String, Link>,
+    connectors: HashMap<String, Connector>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kin {
+    Parent,
+    Child,
+    Sibling,
+    Partner,
+}
+struct Link {
+    previous: String,
+    family: String,
+    kin: Kin,
+    label: String,
+}
+enum Connector {
+    Rail(f32),
+    Fork(Vec2, f32),
+}
+
+pub struct Trace<'a> {
+    pub people: HashSet<&'a str>,
+    pub edges: Vec<[Vec2; 2]>,
+}
+
+impl Layout {
+    pub fn relation_label(&self, id: &str) -> &str {
+        self.links.get(id).map_or("Fokusperson", |link| &link.label)
+    }
+    pub fn build(db: &Archive, focus: &str) -> Self {
+        Self::with_side_groups(db, focus, 0)
+    }
+    pub fn with_side_groups(db: &Archive, focus: &str, depth: usize) -> Self {
+        let mut layout = Self::default();
+        let root = &db.people[focus];
+        layout.positions.insert(focus.to_owned(), Vec2::ZERO);
+        let mut families = Vec::new();
+        let mut visited_families = HashSet::new();
+        // Use the same child order as the descendants row in the parent's view.
+        let mut row = Vec::new();
+        let mut included = HashSet::new();
+        for fid in &root.origins {
+            for id in &db.families[fid].children {
+                if db.people.contains_key(id) && included.insert(id) {
+                    if id != focus {
+                        layout.links.insert(
+                            id.clone(),
+                            Link {
+                                previous: focus.into(),
+                                family: fid.clone(),
+                                kin: Kin::Sibling,
+                                label: "Syskon".into(),
+                            },
+                        );
+                    }
+                    row.push(id);
+                }
+            }
+        }
+        if included.insert(&root.id) {
+            row.push(&root.id);
+        }
+        let focus_index = row.iter().position(|id| id.as_str() == focus).unwrap();
+        for fid in &root.households {
+            for id in &db.families[fid].adults {
+                if db.people.contains_key(id) && included.insert(id) {
+                    layout.links.insert(
+                        id.clone(),
+                        Link {
+                            previous: focus.into(),
+                            family: fid.clone(),
+                            kin: Kin::Partner,
+                            label: "Partner".into(),
+                        },
+                    );
+                    row.push(id);
+                }
+            }
+        }
+        for (i, id) in row.into_iter().enumerate() {
+            layout
+                .positions
+                .insert(id.clone(), vec2((i as f32 - focus_index as f32) * DX, 0.));
+        }
+        for ancestors in [true, false] {
+            let mut frontier = vec![focus];
+            let mut seen = HashSet::from([focus]);
+            for generation in 1.. {
+                let mut row = Vec::new();
+                let mut next = Vec::new();
+                for current in frontier {
+                    let person = &db.people[current];
+                    let groups = if ancestors {
+                        &person.origins
+                    } else {
+                        &person.households
+                    };
+                    for fid in groups {
+                        if visited_families.insert(fid) {
+                            families.push((fid, ancestors));
+                        }
+                        let f = &db.families[fid];
+                        let members = if ancestors { &f.adults } else { &f.children };
+                        for id in members {
+                            if !db.people.contains_key(id) || !seen.insert(id.as_str()) {
+                                continue;
+                            }
+                            next.push(id.as_str());
+                            if !layout.positions.contains_key(id) {
+                                let mut label = layout
+                                    .links
+                                    .get(current)
+                                    .map_or_else(String::new, |link| link.label.clone());
+                                if generation > 1 && generation % 2 == 1 {
+                                    label.push(' ');
+                                }
+                                label.push(match (ancestors, db.people[id].sex) {
+                                    (true, Some('M')) => 'f',
+                                    (true, Some('F')) => 'm',
+                                    (false, Some('M')) => 's',
+                                    (false, Some('F')) => 'd',
+                                    _ => '?',
+                                });
+                                layout.links.insert(
+                                    id.clone(),
+                                    Link {
+                                        previous: current.to_owned(),
+                                        family: fid.clone(),
+                                        label,
+                                        kin: if ancestors { Kin::Parent } else { Kin::Child },
+                                    },
+                                );
+                                row.push((id, layout.positions[current].x));
+                            }
+                        }
+                    }
+                }
+                if next.is_empty() {
+                    break;
+                }
+                // Relatives from the same branch stay together. Centre the
+                // entire generation over the people connecting it to the focus.
+                row.sort_by(|a, b| a.1.total_cmp(&b.1));
+                if !row.is_empty() {
+                    let center = row.iter().map(|(_, x)| *x).sum::<f32>() / row.len() as f32;
+                    let first = center - (row.len() - 1) as f32 * DX * 0.5;
+                    let y = generation as f32 * DY * if ancestors { -1. } else { 1. };
+                    for (i, (id, _)) in row.into_iter().enumerate() {
+                        layout
+                            .positions
+                            .insert(id.clone(), vec2(first + i as f32 * DX, y));
+                    }
+                }
+                frontier = next;
+            }
+        }
+        if depth > 0 {
+            layout.add_side_branches(db, focus, depth, &mut families, &mut visited_families);
+        }
+        let mut sibling_rails: Vec<(f32, f32, f32)> = Vec::new();
+        for (fid, ancestors) in families {
+            let f = &db.families[fid];
+            let known = |ids: &[String]| {
+                ids.iter()
+                    .filter_map(|id| layout.positions.get(id).copied())
+                    .collect::<Vec<_>>()
+            };
+            let parents = known(&f.adults);
+            let children = known(&f.children);
+            if parents.len() + children.len() < 2 {
+                continue;
+            }
+            let start = layout.edges.len();
+            if ancestors && !parents.is_empty() && !children.is_empty() {
+                // Keep the fork within this parent group's width. A child can
+                // lie far outside it when a generation has many more ancestors.
+                let lowest_parent = parents
+                    .iter()
+                    .map(|p| p.y)
+                    .fold(f32::NEG_INFINITY, f32::max);
+                let junction = vec2(
+                    parents.iter().map(|p| p.x).sum::<f32>() / parents.len() as f32,
+                    lowest_parent + DY * 0.5,
+                );
+                let port = vec2(0., CARD.y * 0.5);
+                for parent in &parents {
+                    layout.edges.push([*parent + port, junction]);
+                }
+                let left = children.iter().map(|p| p.x).fold(junction.x, f32::min);
+                let right = children.iter().map(|p| p.x).fold(junction.x, f32::max);
+                let child_top = children
+                    .iter()
+                    .map(|p| p.y - port.y)
+                    .fold(f32::INFINITY, f32::min);
+                let mut y = (junction.y + child_top) * 0.5;
+                // Overlapping families in the same generation need separate rails.
+                while sibling_rails
+                    .iter()
+                    .any(|&(l, r, h)| left <= r && l <= right && (y - h).abs() < 0.1)
+                {
+                    y = (y + child_top) * 0.5;
+                    if (y - child_top).abs() < 0.5 {
+                        break;
+                    }
+                }
+                layout
+                    .connectors
+                    .insert(fid.clone(), Connector::Fork(junction, y));
+                sibling_rails.push((left, right, y));
+                layout.edges.push([junction, vec2(junction.x, y)]);
+                layout.edges.push([vec2(left, y), vec2(right, y)]);
+                for child in &children {
+                    layout.edges.push([vec2(child.x, y), *child - port]);
+                }
+                layout.ancestor_junctions.push(junction);
+            } else {
+                let y = parents
+                    .first()
+                    .map_or_else(|| children[0].y - DY * 0.5, |p| p.y + DY * 0.5);
+                layout.connectors.insert(fid.clone(), Connector::Rail(y));
+                let mut left = f32::INFINITY;
+                let mut right = f32::NEG_INFINITY;
+                for pos in parents.iter().chain(&children) {
+                    left = left.min(pos.x);
+                    right = right.max(pos.x);
+                    layout.edges.push([*pos, vec2(pos.x, y)]);
+                }
+                layout.edges.push([vec2(left, y), vec2(right, y)]);
+            }
+            layout
+                .family_edges
+                .insert(fid.clone(), start..layout.edges.len());
+        }
+        let mut bounds = Rect::NOTHING;
+        for pos in layout.positions.values() {
+            bounds = bounds.union(Rect::from_center_size(pos.to_pos2(), CARD));
+        }
+        for edge in &layout.edges {
+            for p in edge {
+                bounds.extend_with(p.to_pos2());
+            }
+        }
+        layout.bounds = Some(bounds);
+        layout
+    }
+    fn add_side_branches<'a>(
+        &mut self,
+        db: &'a Archive,
+        focus: &'a str,
+        depth: usize,
+        families: &mut Vec<(&'a String, bool)>,
+        visited: &mut HashSet<&'a String>,
+    ) {
+        // Keep the existing tree anchored and allocate new cards outside each row.
+        let mut spans = HashMap::new();
+        for pos in self.positions.values() {
+            let span = spans.entry((pos.y / DY) as i32).or_insert((pos.x, pos.x));
+            span.0 = span.0.min(pos.x);
+            span.1 = span.1.max(pos.x);
+        }
+        let mut ancestors = vec![focus];
+        let mut seen_ancestors = HashSet::from([focus]);
+        for degree in 1..=depth.min(SIDE_CARD.len() - 1) {
+            let mut parents = Vec::new();
+            for ancestor in ancestors {
+                for fid in &db.people[ancestor].origins {
+                    for id in &db.families[fid].adults {
+                        if db.people.contains_key(id) && seen_ancestors.insert(id.as_str()) {
+                            parents.push(id.as_str());
+                        }
+                    }
+                }
+            }
+            for &ancestor in &parents {
+                // Follow a sibling of this ancestor down exactly as many
+                // generations as we went up. Keep only paths reaching that row.
+                let mut layers = Vec::new();
+                let mut frontier = vec![ancestor];
+                let mut discovered = HashSet::from([ancestor]);
+                for step in 0..=degree {
+                    let mut layer = Vec::new();
+                    for from in frontier {
+                        let p = &db.people[from];
+                        let groups = if step == 0 { &p.origins } else { &p.households };
+                        for fid in groups {
+                            for child in &db.families[fid].children {
+                                let id = child.as_str();
+                                if !db.people.contains_key(id) || !discovered.insert(id) {
+                                    continue;
+                                }
+                                // A previously drawn branch has a closer relationship.
+                                if self.positions.contains_key(id) {
+                                    continue;
+                                }
+                                layer.push((from, fid, id));
+                            }
+                        }
+                    }
+                    frontier = layer.iter().map(|&(_, _, id)| id).collect();
+                    layers.push(layer);
+                    if frontier.is_empty() {
+                        break;
+                    }
+                }
+                if frontier.is_empty() {
+                    continue;
+                }
+                let mut needed: HashSet<_> = frontier.into_iter().collect();
+                for layer in layers.iter_mut().rev() {
+                    layer.retain(|&(_, _, id)| needed.contains(id));
+                    needed = layer.iter().map(|&(from, _, _)| from).collect();
+                }
+                let left = self.positions[ancestor].x < 0.;
+                for (step, layer) in layers.into_iter().enumerate() {
+                    let row = step as i32 - degree as i32;
+                    let span = spans.entry(row).or_insert((0., 0.));
+                    for (from, fid, id) in layer {
+                        let x = if left {
+                            span.0 -= DX;
+                            span.0
+                        } else {
+                            span.1 += DX;
+                            span.1
+                        };
+                        self.positions
+                            .insert(id.to_owned(), vec2(x, row as f32 * DY));
+                        let label = if row == 0 {
+                            SIDE_CARD[degree]
+                        } else {
+                            "Sidogren"
+                        };
+                        self.links.insert(
+                            id.to_owned(),
+                            Link {
+                                previous: from.to_owned(),
+                                family: fid.clone(),
+                                kin: if step == 0 { Kin::Sibling } else { Kin::Child },
+                                label: label.to_owned(),
+                            },
+                        );
+                        if visited.insert(fid) {
+                            families.push((fid, true));
+                        }
+                    }
+                }
+            }
+            ancestors = parents;
+        }
+    }
+    pub fn trace<'a>(&'a self, mut id: &'a str) -> Trace<'a> {
+        let mut people = HashSet::from([id]);
+        let mut edges = Vec::new();
+        let port = vec2(0., CARD.y * 0.5);
+        while let Some(link) = self.links.get(id) {
+            let next = link.previous.as_str();
+            let a = self.positions[id];
+            let b = self.positions[next];
+            match self.connectors[&link.family] {
+                Connector::Rail(y) => {
+                    let rail_a = vec2(a.x, y);
+                    let rail_b = vec2(b.x, y);
+                    edges.extend([[a, rail_a], [rail_a, rail_b], [rail_b, b]]);
+                }
+                Connector::Fork(junction, y) => {
+                    // In this direction a is the parent and b is the child,
+                    // except for a sibling hop where both use the child rail.
+                    if link.kin == Kin::Partner {
+                        edges.extend([[a + port, junction], [junction, b + port]]);
+                    } else if link.kin == Kin::Sibling {
+                        let ra = vec2(a.x, y);
+                        let rb = vec2(b.x, y);
+                        edges.extend([[a - port, ra], [ra, rb], [rb, b - port]]);
+                    } else {
+                        let (parent, child) = if link.kin == Kin::Parent {
+                            (a, b)
+                        } else {
+                            (b, a)
+                        };
+                        edges.push([parent + port, junction]);
+
+                        let j = vec2(junction.x, y);
+                        let c = vec2(child.x, y);
+                        edges.extend([[junction, j], [j, c], [c, child - port]]);
+                    }
+                }
+            }
+            people.insert(next);
+            id = next;
+        }
+        Trace { people, edges }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn side_groups_expand_by_degree_and_only_draw_connecting_branches() {
+        let mut ged = String::new();
+        // One chain of direct ancestors. Each has one sibling with a
+        // descending line reaching the focus generation and one without children.
+        for n in 0..=4 {
+            ged.push_str(&format!("0 @A{n}@ INDI\n1 FAMC @F{n}@\n"));
+            if n > 0 {
+                ged.push_str(&format!("1 FAMS @F{}@\n", n - 1));
+            }
+            for k in 0..=n {
+                ged.push_str(&format!("0 @C{n}-{k}@ INDI\n"));
+                if k == 0 {
+                    ged.push_str(&format!("1 FAMC @F{n}@\n"));
+                } else {
+                    ged.push_str(&format!("1 FAMC @B{n}-{}@\n", k - 1));
+                }
+                if k < n {
+                    ged.push_str(&format!("1 FAMS @B{n}-{k}@\n"));
+                }
+            }
+            ged.push_str(&format!("0 @Leaf{n}@ INDI\n1 FAMC @F{n}@\n"));
+        }
+        let db = crate::archive::parse(&ged).unwrap();
+        for depth in 0..=4 {
+            let view = Layout::with_side_groups(&db, "@A0@", depth);
+            for (degree, label) in SIDE_CARD.iter().enumerate() {
+                let id = format!("@C{degree}-{degree}@");
+                assert_eq!(view.positions.contains_key(&id), degree <= depth);
+                if degree <= depth {
+                    assert_eq!(view.relation_label(&id), *label);
+                    assert_eq!(view.positions[&id].y, 0.);
+                    assert!(view.trace(&id).people.contains("@A0@"));
+                }
+                if degree > 0 {
+                    assert!(!view.positions.contains_key(&format!("@Leaf{degree}@")));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn siblings_keep_their_offsets_when_each_child_is_selected() {
+        let db=crate::archive::parse("0 @P@ INDI\n1 FAMS @F@\n0 @A@ INDI\n1 FAMC @F@\n0 @B@ INDI\n1 FAMC @F@\n0 @C@ INDI\n1 FAMC @F@").unwrap();
+        let parent = Layout::build(&db, "@P@");
+        for child in ["@A@", "@B@", "@C@"] {
+            let view = Layout::build(&db, child);
+            for sibling in ["@A@", "@B@", "@C@"] {
+                assert_eq!(
+                    view.positions[sibling].x,
+                    parent.positions[sibling].x - parent.positions[child].x
+                );
+            }
+        }
+    }
+    #[test]
+    fn siblings_share_one_rail_with_vertical_drops() {
+        let db=crate::archive::parse("0 @P@ INDI\n1 FAMS @F@\n0 @Q@ INDI\n1 FAMS @F@\n0 @A@ INDI\n1 FAMC @F@\n0 @B@ INDI\n1 FAMC @F@\n0 @C@ INDI\n1 FAMC @F@").unwrap();
+        let layout = Layout::build(&db, "@B@");
+        let edges = &layout.edges[layout.family_edges["@F@"].clone()];
+        let rails: Vec<_> = edges
+            .iter()
+            .filter(|[a, b]| a.y == b.y && a.x != b.x)
+            .collect();
+        assert_eq!(rails.len(), 1);
+        let [left, right] = *rails[0];
+        for id in ["@A@", "@B@", "@C@"] {
+            let top = layout.positions[id] - vec2(0., CARD.y * 0.5);
+            assert!(left.x <= top.x && top.x <= right.x && left.y < top.y);
+            assert!(edges.contains(&[vec2(top.x, left.y), top]));
+        }
+    }
+    #[test]
+    fn each_ancestor_family_has_its_own_fork() {
+        let db=crate::archive::parse("0 @F@ INDI\n1 FAMC @A@\n0 @L@ INDI\n1 FAMS @A@\n1 FAMC @B@\n0 @R@ INDI\n1 FAMS @A@\n1 FAMC @C@\n0 @LL@ INDI\n1 FAMS @B@\n0 @LR@ INDI\n1 FAMS @B@\n0 @RL@ INDI\n1 FAMS @C@\n0 @RR@ INDI\n1 FAMS @C@").unwrap();
+        let layout = Layout::build(&db, "@F@");
+        let port = vec2(0., CARD.y / 2.);
+        let mut forks = Vec::new();
+        for (family, child, parents) in [
+            ("@B@", "@L@", ["@LL@", "@LR@"]),
+            ("@C@", "@R@", ["@RL@", "@RR@"]),
+        ] {
+            let edges = &layout.edges[layout.family_edges[family].clone()];
+            let fork = edges[0][1];
+            assert_eq!(edges.len(), 5);
+            for parent in parents {
+                assert!(edges.contains(&[layout.positions[parent] + port, fork]));
+            }
+            let drop = &edges[2..];
+            assert_eq!(drop[0][0], fork);
+            assert_eq!(drop[0][1].y, drop[1][0].y);
+            assert_eq!(drop[1][1].y, drop[2][0].y);
+            assert_eq!(drop[2][1], layout.positions[child] - port);
+            assert!(drop.iter().all(|[a, b]| a.x == b.x || a.y == b.y));
+            assert_ne!(fork.x, layout.positions[child].x);
+            let trace = layout.trace(parents[0]);
+            assert!(trace.edges.contains(&drop[0]) && trace.edges.contains(&drop[2]));
+            assert!(
+                trace.edges.contains(&drop[1]) || trace.edges.contains(&[drop[1][1], drop[1][0]])
+            );
+            forks.push(fork);
+        }
+        assert_ne!(forks[0], forks[1]);
+    }
+    #[test]
+    fn includes_close_family_without_expanding_collateral_branches() {
+        let db=crate::archive::parse("0 @P@ INDI\n1 FAMC @A@\n1 FAMS @B@\n0 @Sibling@ INDI\n1 FAMC @A@\n1 FAMS @C@\n0 @Niece@ INDI\n1 FAMC @C@\n0 @Partner@ INDI\n1 FAMS @B@\n1 FAMC @D@\n0 @Inlaw@ INDI\n1 FAMS @D@").unwrap();
+        let layout = Layout::build(&db, "@P@");
+        assert_eq!(layout.positions.len(), 3);
+        assert!(layout.positions.contains_key("@Sibling@"));
+        assert!(layout.positions.contains_key("@Partner@"));
+        assert!(!layout.family_edges.contains_key("@C@"));
+        let sibling = Layout::build(&db, "@Sibling@");
+        assert!(sibling.positions.contains_key("@Niece@"));
+        assert!(!sibling.positions.contains_key("@Partner@"));
+    }
+}
+
+#[cfg(test)]
+mod trace_tests {
+    use super::*;
+    #[test]
+    fn groups_long_kinship_codes_in_pairs_from_the_focus() {
+        let mut ged = String::new();
+        for (i, sex) in "MMFFMFMFFM".chars().enumerate() {
+            ged.push_str(&format!("0 @P{i}@ INDI\n1 SEX {sex}\n"));
+            if i > 0 {
+                ged.push_str(&format!("1 FAMS @F{i}@\n"));
+            }
+            if i < 9 {
+                ged.push_str(&format!("1 FAMC @F{}@\n", i + 1));
+            }
+        }
+        let db = crate::archive::parse(&ged).unwrap();
+        let up = Layout::build(&db, "@P0@");
+        assert_eq!(up.relation_label("@P9@"), "fm mf mf mm f");
+        assert_eq!(up.relation_label("@P8@"), "fm mf mf mm");
+        let down = Layout::build(&db, "@P9@");
+        assert_eq!(down.relation_label("@P0@"), "dd sd sd ds s");
+    }
+
+    #[test]
+    fn trace_only_includes_the_hovered_branch() {
+        let db=crate::archive::parse("0 @I@ INDI\n1 FAMC @A@\n0 @P@ INDI\n1 SEX M\n1 FAMS @A@\n1 FAMC @B@\n0 @Q@ INDI\n1 SEX F\n1 FAMS @A@\n0 @G@ INDI\n1 SEX F\n1 FAMS @B@\n0 @S@ INDI\n1 SEX F\n1 FAMC @A@").unwrap();
+        let layout = Layout::build(&db, "@I@");
+        let trace = layout.trace("@G@");
+        assert_eq!(layout.relation_label("@G@"), "fm");
+        assert_eq!(trace.people, HashSet::from(["@I@", "@P@", "@G@"]));
+        assert_eq!(trace.edges.len(), 8);
+        assert_eq!(layout.relation_label("@S@"), "Syskon");
+        let reverse = Layout::build(&db, "@G@");
+        assert_eq!(reverse.relation_label("@S@"), "sd");
+        assert_eq!(reverse.relation_label("@I@"), "s?");
+    }
+}

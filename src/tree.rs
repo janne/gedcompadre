@@ -1,0 +1,435 @@
+use crate::{
+    INK, PAPER,
+    archive::{Archive, Person},
+    layout::{CARD, Layout},
+};
+use eframe::egui::{
+    self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, vec2,
+};
+
+#[derive(Clone, Copy)]
+pub struct Camera {
+    pub scale: f32,
+    pan: Vec2,
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Self {
+            scale: 0.78,
+            pan: Vec2::ZERO,
+        }
+    }
+}
+
+impl Camera {
+    pub fn center(&mut self) {
+        self.pan = Vec2::ZERO;
+    }
+    pub fn focus(&mut self) {
+        self.center();
+        self.scale = self.scale.max(0.65);
+    }
+    pub fn follow_card(&mut self, offset_x: f32) {
+        self.pan.x += offset_x * self.scale;
+        self.pan.y = 0.;
+        if self.scale < 0.24 {
+            self.scale = 0.65;
+        }
+    }
+    fn fit(&mut self, area: Rect, bounds: Rect, focus: Vec2) {
+        let available = area.size() * 0.94;
+        self.scale = (available.x / bounds.width())
+            .min(available.y / bounds.height())
+            .clamp(0.00001, 1.);
+        self.pan = (focus - bounds.center().to_vec2()) * self.scale;
+    }
+    pub fn zoom(&mut self, factor: f32, anchor: Vec2) {
+        let scale = (self.scale * factor).clamp(0.00001, 2.5);
+        self.pan = anchor + (self.pan - anchor) * (scale / self.scale);
+        self.scale = scale;
+    }
+}
+
+pub struct Transition {
+    old_layout: Layout,
+    old_id: String,
+    from: Camera,
+    target: Camera,
+    anchor: Vec2,
+    start: Option<f64>,
+}
+
+impl Transition {
+    pub fn new(
+        old_layout: Layout,
+        old_id: String,
+        next: &str,
+        from: Camera,
+        target: Camera,
+    ) -> Self {
+        let anchor = old_layout
+            .positions
+            .get(next)
+            .copied()
+            .unwrap_or(Vec2::ZERO);
+        Self {
+            old_layout,
+            old_id,
+            from,
+            target,
+            anchor,
+            start: None,
+        }
+    }
+    fn sample(&self, t: f32) -> (Camera, Camera) {
+        let t = t.clamp(0., 1.);
+        let ease = t * t * (3. - 2. * t);
+        let start_pan = self.from.pan + self.anchor * self.from.scale;
+        let pan = start_pan + (self.target.pan - start_pan) * ease;
+        let scale = self.from.scale + (self.target.scale - self.from.scale) * ease;
+        (
+            Camera {
+                pan: pan - self.anchor * scale,
+                scale,
+            },
+            Camera { pan, scale },
+        )
+    }
+}
+
+const LINE: Color32 = Color32::from_rgb(125, 155, 140);
+
+pub fn show(
+    ui: &mut Ui,
+    db: &Archive,
+    p: &Person,
+    layout: &Layout,
+    fit: bool,
+    camera: &mut Camera,
+    transition: &mut Option<Transition>,
+) -> Option<String> {
+    let (area, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+    let focus = layout.positions[&p.id];
+    if fit && let Some(bounds) = layout.bounds {
+        *transition = None;
+        camera.fit(area, bounds, focus);
+    }
+    let painter = ui.painter_at(area);
+    painter.rect_filled(area, 0, PAPER);
+    if response.dragged() {
+        *transition = None;
+        camera.pan += response.drag_delta();
+    }
+    if response.hovered()
+        && let Some(mouse) = response.hover_pos()
+    {
+        let factor = ui.input(|i| {
+            let pinch = i.zoom_delta();
+            if pinch != 1. {
+                pinch
+            } else {
+                (i.smooth_scroll_delta.y * 0.006).exp()
+            }
+        });
+        if factor != 1. {
+            *transition = None;
+            camera.zoom(factor, mouse - area.center());
+        }
+    }
+    let mut opacity = 1.;
+    if let Some(motion) = transition {
+        let now = ui.input(|i| i.time);
+        let elapsed = (now - *motion.start.get_or_insert(now)) / 0.300;
+        if elapsed < 1. {
+            let t = elapsed as f32;
+            let (old, current) = motion.sample(t);
+            *camera = current;
+            opacity = t * t * (3. - 2. * t);
+            let mut outgoing = painter.clone();
+            outgoing.multiply_opacity(1. - opacity);
+            paint_tree(
+                &outgoing,
+                &response,
+                db,
+                &db.people[&motion.old_id],
+                &motion.old_layout,
+                old,
+                false,
+            );
+            ui.ctx().request_repaint();
+        } else {
+            *camera = motion.target;
+            *transition = None;
+        }
+    }
+    let mut painter = painter;
+    painter.multiply_opacity(opacity);
+    paint_tree(&painter, &response, db, p, layout, *camera, true)
+}
+
+fn paint_tree(
+    painter: &egui::Painter,
+    response: &egui::Response,
+    db: &Archive,
+    p: &Person,
+    layout: &Layout,
+    camera: Camera,
+    interactive: bool,
+) -> Option<String> {
+    let area = response.rect;
+    let focus = layout.positions[&p.id];
+    let origin = area.center() + camera.pan;
+    let pitch = 32. * camera.scale;
+    if pitch > 13. {
+        let mut x = area.left() + (origin.x - area.left()).rem_euclid(pitch);
+        while x < area.right() {
+            let mut y = area.top() + (origin.y - area.top()).rem_euclid(pitch);
+            while y < area.bottom() {
+                painter.circle_filled(egui::pos2(x, y), 0.85, Color32::from_rgb(216, 218, 206));
+                y += pitch;
+            }
+            x += pitch;
+        }
+    }
+    let screen = |v: Vec2| origin + (v - focus) * camera.scale;
+    let world = Rect::from_two_pos(
+        ((area.min - origin) / camera.scale + focus).to_pos2(),
+        ((area.max - origin) / camera.scale + focus).to_pos2(),
+    );
+    let overview = camera.scale < 0.24;
+    let mut roles = std::collections::HashMap::new();
+    let mut highlighted = Vec::new();
+    for (group, origin) in [(&p.origins, true), (&p.households, false)] {
+        for fid in group {
+            let f = &db.families[fid];
+            for (members, role) in [
+                (&f.adults, if origin { "Förälder" } else { "Partner" }),
+                (&f.children, if origin { "Syskon" } else { "Barn" }),
+            ] {
+                for member in members {
+                    roles.insert(member.as_str(), role);
+                }
+            }
+            if let Some(range) = layout.family_edges.get(fid) {
+                highlighted.extend_from_slice(&layout.edges[range.clone()]);
+            }
+        }
+    }
+    let draw = |edges: &[[Vec2; 2]], color, width| {
+        for &[a, b] in edges {
+            if Rect::from_two_pos(a.to_pos2(), b.to_pos2()).intersects(world) {
+                painter.line_segment([screen(a), screen(b)], Stroke::new(width, color));
+            }
+        }
+    };
+    draw(
+        &layout.edges,
+        Color32::from_rgb(201, 211, 198),
+        (camera.scale * 1.25).clamp(0.5, 2.),
+    );
+    draw(&highlighted, INK, (camera.scale * 2.7).clamp(1., 4.));
+    if !overview {
+        for &junction in &layout.ancestor_junctions {
+            if world.contains(junction.to_pos2()) {
+                painter.circle_filled(screen(junction), (2.6 * camera.scale).clamp(1.3, 4.), LINE);
+            }
+        }
+    }
+    let hover_id = response
+        .hover_pos()
+        .filter(|_| interactive && !response.dragged())
+        .and_then(|mouse| {
+            let at = (mouse - origin) / camera.scale + focus;
+            layout
+                .positions
+                .iter()
+                .find(|(_, pos)| Rect::from_center_size(pos.to_pos2(), CARD).contains(at.to_pos2()))
+                .map(|(id, _)| id.as_str())
+        });
+    let trace = hover_id.map(|id| layout.trace(id));
+    let accent = Color32::from_rgb(147, 88, 36);
+    if let Some(path) = &trace {
+        draw(&path.edges, accent, (3. * camera.scale).clamp(1.6, 4.));
+        response
+            .clone()
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    let mut markers = egui::Mesh::default();
+    let mut selection = None;
+    let view = world.expand2(CARD * 0.5);
+    let today = chrono::Local::now().date_naive();
+    for (id, &pos) in &layout.positions {
+        if !view.contains(pos.to_pos2()) {
+            continue;
+        }
+        let focused = id == &p.id;
+        let rect = Rect::from_center_size(screen(pos), (CARD * camera.scale).max(vec2(1., 1.)));
+        let hovered = hover_id == Some(id.as_str());
+        let on_path = trace
+            .as_ref()
+            .is_some_and(|t| t.people.contains(id.as_str()));
+        if overview {
+            markers.add_colored_rect(
+                rect,
+                if on_path {
+                    accent
+                } else if focused {
+                    INK
+                } else {
+                    LINE
+                },
+            );
+            if hovered && response.clicked() {
+                selection = Some(id.clone());
+            }
+            continue;
+        }
+        let person = &db.people[id];
+        let fill = if focused {
+            INK
+        } else if hovered || roles.contains_key(id.as_str()) {
+            Color32::from_rgb(228, 240, 230)
+        } else {
+            Color32::WHITE
+        };
+        painter.rect_filled(
+            rect.translate(vec2(0., 2.) * camera.scale),
+            6.,
+            Color32::from_black_alpha(12),
+        );
+        painter.rect(
+            rect,
+            6.,
+            fill,
+            Stroke::new(
+                if on_path { 2.0_f32 } else { 1.0 },
+                if on_path { accent } else { LINE },
+            ),
+            StrokeKind::Inside,
+        );
+        let fg = if focused { Color32::WHITE } else { INK };
+        let s = camera.scale;
+        let clipped = painter.with_clip_rect(painter.clip_rect().intersect(rect.shrink(5. * s)));
+        let top = rect.min + vec2(10., 7.) * s;
+        clipped.text(
+            top,
+            Align2::LEFT_TOP,
+            if focused {
+                "Fokusperson"
+            } else {
+                roles
+                    .get(id.as_str())
+                    .copied()
+                    .unwrap_or_else(|| layout.relation_label(id))
+            },
+            FontId::proportional(10. * s),
+            if focused {
+                Color32::LIGHT_GRAY
+            } else {
+                Color32::DARK_GRAY
+            },
+        );
+        let mut job = egui::text::LayoutJob::simple(
+            person.name.clone(),
+            FontId::proportional(14. * s),
+            fg,
+            rect.width() - 20. * s,
+        );
+        job.wrap.max_rows = 2;
+        let name = clipped.layout_job(job);
+        clipped.galley(top + vec2(0., 14. * s), name, fg);
+        clipped.text(
+            Pos2::new(top.x, rect.bottom() - 6. * s),
+            Align2::LEFT_BOTTOM,
+            person.lifespan(today),
+            FontId::proportional(11. * s),
+            fg,
+        );
+        if hovered && response.clicked() {
+            selection = Some(person.id.clone());
+        }
+    }
+    if overview {
+        painter.add(egui::Shape::mesh(markers));
+        painter.circle_stroke(screen(focus), 6., Stroke::new(1.7_f32, INK));
+    }
+    selection
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn transition_keeps_clicked_card_aligned_between_both_views() {
+        let mut layout = Layout::default();
+        let delta = vec2(190., 132.);
+        layout.positions.insert("child".into(), delta);
+        let from = Camera {
+            scale: 0.8,
+            pan: vec2(12., 28.),
+        };
+        let mut target = from;
+        target.follow_card(delta.x);
+        let motion = Transition::new(layout, "parent".into(), "child", from, target);
+        for t in [0., 0.25, 0.5, 0.75, 1.] {
+            let (old, new) = motion.sample(t);
+            assert!((old.pan + delta * old.scale - new.pan).length() < 0.001);
+            assert!((new.pan.x - target.pan.x).abs() < 0.001);
+        }
+        assert!((motion.sample(0.).0.pan - from.pan).length() < 0.001);
+        assert_eq!(motion.sample(1.).1.pan, target.pan);
+    }
+    #[test]
+    fn includes_all_generations_and_excludes_disconnected_people() {
+        let db=crate::archive::parse("0 @A@ INDI\n1 FAMS @1@\n0 @B@ INDI\n1 FAMC @1@\n1 FAMS @2@\n0 @C@ INDI\n1 FAMC @2@\n1 FAMS @3@\n0 @D@ INDI\n1 FAMC @3@\n0 @E@ INDI").unwrap();
+        let layout = Layout::build(&db, "@A@");
+        assert_eq!(layout.positions.len(), 4);
+        assert!(layout.positions.contains_key("@C@"));
+        assert!(layout.positions.contains_key("@D@"));
+        assert!(!layout.positions.contains_key("@E@"));
+        assert!(Layout::build(&db, "@A@").positions.contains_key("@D@"));
+        assert!(Layout::build(&db, "@D@").positions.contains_key("@B@"));
+        for (id, pos) in &layout.positions {
+            assert!(layout.bounds.unwrap().contains(pos.to_pos2()));
+            for (other, q) in &layout.positions {
+                if id != other {
+                    assert!((pos.x - q.x).abs() >= CARD.x || (pos.y - q.y).abs() >= CARD.y);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn overview_contains_archive_and_focus_returns_to_readable_scale() {
+        let area = Rect::from_min_size(egui::pos2(240., 80.), vec2(790., 650.));
+        let bounds = Rect::from_min_size(egui::pos2(300., 200.), vec2(52_000., 36_000.));
+        let focus = vec2(10_000., 8_000.);
+        let mut camera = Camera::default();
+        camera.fit(area, bounds, focus);
+        for corner in [bounds.min, bounds.max] {
+            assert!(
+                area.contains(
+                    area.center() + camera.pan + (corner.to_vec2() - focus) * camera.scale
+                )
+            );
+        }
+        camera.focus();
+        assert_eq!(camera.pan, Vec2::ZERO);
+        assert!(camera.scale >= 0.65);
+    }
+    #[test]
+    fn zoom_preserves_anchor_and_center_preserves_scale() {
+        let mut camera = Camera {
+            scale: 1.2,
+            pan: vec2(50., -40.),
+        };
+        let anchor = vec2(100., 100.);
+        let before = (anchor - camera.pan) / camera.scale;
+        camera.zoom(1.25, anchor);
+        assert!(((anchor - camera.pan) / camera.scale - before).length() < 0.001);
+        camera.center();
+        assert_eq!(camera.pan, Vec2::ZERO);
+        assert_eq!(camera.scale, 1.5);
+    }
+}
