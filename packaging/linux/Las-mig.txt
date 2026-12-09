@@ -1,0 +1,10 @@
+Gedcompadre för Linux (x86-64)
+
+Packa upp zipfilen och kör ./Gedcompadre.
+
+För att även visa Gedcompadre i programmenyn med släktträdsikonen, kör dessa
+kommandon från den uppackade mappen:
+
+sudo install -Dm755 Gedcompadre /usr/local/bin/Gedcompadre
+sudo install -Dm644 Gedcompadre.png /usr/local/share/icons/hicolor/256x256/apps/Gedcompadre.png
+sudo install -Dm644 Gedcompadre.desktop /usr/local/share/applications/Gedcompadre.desktop

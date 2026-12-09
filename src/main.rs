@@ -13,9 +13,12 @@ use std::path::{Path, PathBuf};
 use palette::{INK, PAPER};
 
 fn main() -> eframe::Result {
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("icons/Gedcompadre.png"))
+        .expect("Inbyggd programikon");
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("Gedcompadre")
+            .with_icon(icon)
             .with_inner_size([1080., 740.])
             .with_min_inner_size([720., 460.]),
         ..Default::default()

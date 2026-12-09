@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Gedcompadre
+Comment=Utforska ditt släktträd
+Exec=Gedcompadre
+Icon=Gedcompadre
+StartupWMClass=Gedcompadre
+Terminal=false
+Categories=Education;
