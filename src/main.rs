@@ -3,14 +3,14 @@
 mod archive;
 mod layout;
 mod media;
+mod palette;
 mod timeline;
 mod tree;
 use archive::{Archive, discover};
-use eframe::egui::{self, Color32, RichText, Ui};
+use eframe::egui::{self, RichText, Ui};
 use std::path::{Path, PathBuf};
 
-const INK: Color32 = Color32::from_rgb(28, 66, 57);
-const PAPER: Color32 = Color32::from_rgb(249, 248, 243);
+use palette::{INK, PAPER};
 
 fn main() -> eframe::Result {
     let opts = eframe::NativeOptions {
@@ -24,13 +24,7 @@ fn main() -> eframe::Result {
         "Gedcompadre · Släktarkiv",
         opts,
         Box::new(|cc| {
-            let mut visuals = egui::Visuals::light();
-            visuals.panel_fill = PAPER;
-            visuals.hyperlink_color = INK;
-            visuals.selection.bg_fill = Color32::from_rgb(183, 216, 198);
-            visuals.selection.stroke.color = INK;
-            visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(235, 240, 234);
-            cc.egui_ctx.set_visuals(visuals);
+            cc.egui_ctx.set_visuals(palette::visuals());
             install_title_font(&cc.egui_ctx);
             cc.egui_ctx.style_mut(|s| {
                 s.spacing.item_spacing = egui::vec2(8., 7.);
@@ -192,7 +186,7 @@ fn history_arrow(ui: &mut Ui, enabled: bool, forward: bool, label: &str) -> bool
     let c = response.rect.center();
     let dx = if forward { 7. } else { -7. };
     let tip = c + egui::vec2(dx, 0.);
-    let stroke = egui::Stroke::new(1.7_f32, if enabled { INK } else { Color32::GRAY });
+    let stroke = egui::Stroke::new(1.7_f32, if enabled { INK } else { palette::MUTED });
     for start in [
         c - egui::vec2(dx, 0.),
         c + egui::vec2(0., -6.),
@@ -243,15 +237,8 @@ fn result_row(ui: &mut Ui, p: &archive::Person, selected: bool) -> bool {
     let (r, response) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 42.), egui::Sense::click());
     if selected || response.hovered() {
-        ui.painter().rect_filled(
-            r,
-            5.,
-            if selected {
-                Color32::from_rgb(222, 237, 226)
-            } else {
-                PAPER
-            },
-        );
+        ui.painter()
+            .rect_filled(r, 5., if selected { palette::SELECTED } else { PAPER });
     }
     let paint = ui
         .painter()
@@ -275,7 +262,7 @@ fn result_row(ui: &mut Ui, p: &archive::Person, selected: bool) -> bool {
         egui::Align2::LEFT_TOP,
         sub,
         egui::FontId::proportional(11.),
-        Color32::DARK_GRAY,
+        palette::MUTED,
     );
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, &p.name)
@@ -306,14 +293,13 @@ impl eframe::App for Explorer {
                     ] {
                         ui.painter().line_segment(
                             [c + egui::vec2(0., 9.), c + d],
-                            egui::Stroke::new(1.5_f32, Color32::LIGHT_GRAY),
+                            egui::Stroke::new(1.5_f32, palette::SELECTED),
                         );
-                        ui.painter()
-                            .circle_filled(c + d, 3., Color32::from_rgb(203, 222, 182));
+                        ui.painter().circle_filled(c + d, 3., palette::BRASS);
                     }
-                    ui.label(title("Gedcompadre", 23.).color(Color32::WHITE));
+                    ui.label(title("Gedcompadre", 23.).color(palette::SURFACE));
                     ui.add_space(8.);
-                    ui.label(RichText::new("Släktarkiv").color(Color32::from_rgb(202, 225, 209)));
+                    ui.label(RichText::new("Släktarkiv").color(palette::SELECTED));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Öppna GEDCOM…").clicked() {
                             self.choose_file();
@@ -324,7 +310,7 @@ impl eframe::App for Explorer {
         if let Some(msg) = self.error.clone() {
             egui::TopBottomPanel::top("fel").show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(msg);
+                    ui.colored_label(palette::PLUM, msg);
                     if ui.button("Stäng").clicked() {
                         self.error = None;
                     }
@@ -350,7 +336,7 @@ impl eframe::App for Explorer {
         egui::SidePanel::left("register")
             .frame(
                 egui::Frame::NONE
-                    .fill(Color32::WHITE)
+                    .fill(palette::SURFACE)
                     .inner_margin(egui::Margin {
                         left: 14,
                         right: 4,
@@ -410,10 +396,7 @@ impl eframe::App for Explorer {
                             ui.add_space(12.);
                             ui.small(format!("Personkort  ·  {}", p.id.trim_matches('@')));
                             ui.label(title(&p.name, 25.));
-                            ui.label(
-                                RichText::new(p.lifespan(chrono::Local::now().date_naive()))
-                                    .color(INK),
-                            );
+                            ui.label(RichText::new(p.lifespan()).color(INK));
                             self.gallery.show(ui, &p.id);
                             self.timeline.show(ui, &self.db, p);
                             let siblings: std::collections::BTreeSet<_> = p

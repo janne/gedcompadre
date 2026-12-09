@@ -1,7 +1,7 @@
 use crate::{
-    INK, PAPER,
     archive::{Archive, Person},
     layout::{CARD, Layout},
+    palette::{self, INK, PAPER},
 };
 use eframe::egui::{
     self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, vec2,
@@ -98,8 +98,6 @@ impl Transition {
     }
 }
 
-const LINE: Color32 = Color32::from_rgb(125, 155, 140);
-
 pub fn show(
     ui: &mut Ui,
     db: &Archive,
@@ -186,7 +184,7 @@ fn paint_tree(
         while x < area.right() {
             let mut y = area.top() + (origin.y - area.top()).rem_euclid(pitch);
             while y < area.bottom() {
-                painter.circle_filled(egui::pos2(x, y), 0.85, Color32::from_rgb(216, 218, 206));
+                painter.circle_filled(egui::pos2(x, y), 0.85, palette::GRID);
                 y += pitch;
             }
             x += pitch;
@@ -223,19 +221,9 @@ fn paint_tree(
             }
         }
     };
-    draw(
-        &layout.edges,
-        Color32::from_rgb(201, 211, 198),
-        (camera.scale * 1.25).clamp(0.5, 2.),
-    );
-    draw(&highlighted, INK, (camera.scale * 2.7).clamp(1., 4.));
-    if !overview {
-        for &junction in &layout.ancestor_junctions {
-            if world.contains(junction.to_pos2()) {
-                painter.circle_filled(screen(junction), (2.6 * camera.scale).clamp(1.3, 4.), LINE);
-            }
-        }
-    }
+    let branch_width = (camera.scale * 1.25).clamp(0.5, 2.);
+    draw(&layout.edges, palette::RULE, branch_width);
+    draw(&highlighted, INK, branch_width);
     let hover_id = response
         .hover_pos()
         .filter(|_| interactive && !response.dragged())
@@ -248,17 +236,31 @@ fn paint_tree(
                 .map(|(id, _)| id.as_str())
         });
     let trace = hover_id.map(|id| layout.trace(id));
-    let accent = Color32::from_rgb(147, 88, 36);
     if let Some(path) = &trace {
-        draw(&path.edges, accent, (3. * camera.scale).clamp(1.6, 4.));
+        let hover_width = (branch_width + 1.25).max(2.5);
+        for (family, range) in &path.families {
+            let close = p.origins.iter().chain(&p.households).any(|id| id == family);
+            let color = if close { INK } else { palette::RULE };
+            draw(&path.edges[range.clone()], color, hover_width);
+        }
         response
             .clone()
             .on_hover_cursor(egui::CursorIcon::PointingHand);
     }
+    if !overview {
+        for &junction in &layout.ancestor_junctions {
+            if world.contains(junction.to_pos2()) {
+                painter.circle_filled(
+                    screen(junction),
+                    (2.6 * camera.scale).clamp(1.3, 4.),
+                    palette::SAGE_EDGE,
+                );
+            }
+        }
+    }
     let mut markers = egui::Mesh::default();
     let mut selection = None;
     let view = world.expand2(CARD * 0.5);
-    let today = chrono::Local::now().date_naive();
     for (id, &pos) in &layout.positions {
         if !view.contains(pos.to_pos2()) {
             continue;
@@ -269,30 +271,34 @@ fn paint_tree(
         let on_path = trace
             .as_ref()
             .is_some_and(|t| t.people.contains(id.as_str()));
+        let person = &db.people[id];
+        let female = person.sex == Some('F');
+        let outline = if female {
+            palette::ROSE_EDGE
+        } else {
+            palette::SAGE_EDGE
+        };
+        let focus_fill = if female { palette::PLUM } else { INK };
+        let emphasized = hovered || roles.contains_key(id.as_str()) || layout.is_side_relative(id);
+        let fill = if focused {
+            focus_fill
+        } else if emphasized {
+            if female { palette::ROSE } else { palette::SAGE }
+        } else {
+            palette::SURFACE
+        };
+        let border_width = if on_path { 3.0 } else { 1.0 };
         if overview {
-            markers.add_colored_rect(
-                rect,
-                if on_path {
-                    accent
-                } else if focused {
-                    INK
-                } else {
-                    LINE
-                },
-            );
+            markers.add_colored_rect(rect, outline);
+            let interior = rect.shrink(border_width);
+            if interior.is_positive() {
+                markers.add_colored_rect(interior, fill);
+            }
             if hovered && response.clicked() {
                 selection = Some(id.clone());
             }
             continue;
         }
-        let person = &db.people[id];
-        let fill = if focused {
-            INK
-        } else if hovered || roles.contains_key(id.as_str()) {
-            Color32::from_rgb(228, 240, 230)
-        } else {
-            Color32::WHITE
-        };
         painter.rect_filled(
             rect.translate(vec2(0., 2.) * camera.scale),
             6.,
@@ -302,48 +308,56 @@ fn paint_tree(
             rect,
             6.,
             fill,
-            Stroke::new(
-                if on_path { 2.0_f32 } else { 1.0 },
-                if on_path { accent } else { LINE },
-            ),
+            Stroke::new(border_width, outline),
             StrokeKind::Inside,
         );
-        let fg = if focused { Color32::WHITE } else { INK };
+        let fg = if focused { palette::SURFACE } else { INK };
         let s = camera.scale;
         let clipped = painter.with_clip_rect(painter.clip_rect().intersect(rect.shrink(5. * s)));
-        let top = rect.min + vec2(10., 7.) * s;
-        clipped.text(
-            top,
+        let relation = if focused {
+            "Fokusperson"
+        } else {
+            roles
+                .get(id.as_str())
+                .copied()
+                .unwrap_or_else(|| layout.relation_label(id))
+        };
+        let relation_color = if focused {
+            palette::SURFACE
+        } else {
+            palette::MUTED
+        };
+        card_text(
+            &clipped,
+            rect,
+            s,
+            relation,
+            10.,
+            7.,
             Align2::LEFT_TOP,
-            if focused {
-                "Fokusperson"
-            } else {
-                roles
-                    .get(id.as_str())
-                    .copied()
-                    .unwrap_or_else(|| layout.relation_label(id))
-            },
-            FontId::proportional(10. * s),
-            if focused {
-                Color32::LIGHT_GRAY
-            } else {
-                Color32::DARK_GRAY
-            },
+            1,
+            relation_color,
         );
-        let mut job = egui::text::LayoutJob::simple(
-            person.name.clone(),
-            FontId::proportional(14. * s),
+        card_text(
+            &clipped,
+            rect,
+            s,
+            &person.name,
+            14.,
+            21.,
+            Align2::LEFT_TOP,
+            2,
             fg,
-            rect.width() - 20. * s,
         );
-        job.wrap.max_rows = 2;
-        let name = clipped.layout_job(job);
-        clipped.galley(top + vec2(0., 14. * s), name, fg);
-        clipped.text(
-            Pos2::new(top.x, rect.bottom() - 6. * s),
+        card_text(
+            &clipped,
+            rect,
+            s,
+            &person.lifespan(),
+            11.,
+            CARD.y - 6.,
             Align2::LEFT_BOTTOM,
-            person.lifespan(today),
-            FontId::proportional(11. * s),
+            1,
             fg,
         );
         if hovered && response.clicked() {
@@ -355,6 +369,36 @@ fn paint_tree(
         painter.circle_stroke(screen(focus), 6., Stroke::new(1.7_f32, INK));
     }
     selection
+}
+
+// Lay out glyphs at a fixed resolution so zoom cannot change line breaks or spacing.
+fn card_text(
+    painter: &egui::Painter,
+    rect: Rect,
+    zoom: f32,
+    text: &str,
+    font_size: f32,
+    y: f32,
+    align: Align2,
+    rows: usize,
+    color: Color32,
+) {
+    const RESOLUTION: f32 = 2.0;
+    let mut job = egui::text::LayoutJob::simple(
+        text.to_owned(),
+        FontId::proportional(font_size * RESOLUTION),
+        color,
+        (CARD.x - 20.) * RESOLUTION,
+    );
+    job.wrap.max_rows = rows;
+    let galley = painter.layout_job(job);
+    let offset = align.anchor_size(Pos2::ZERO, galley.size()).min;
+    let mut shape = egui::Shape::galley(offset, galley, color);
+    shape.transform(egui::emath::TSTransform::new(
+        rect.min.to_vec2() + vec2(10., y) * zoom,
+        zoom / RESOLUTION,
+    ));
+    painter.add(shape);
 }
 
 #[cfg(test)]

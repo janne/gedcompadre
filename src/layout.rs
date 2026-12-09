@@ -48,11 +48,15 @@ enum Connector {
 pub struct Trace<'a> {
     pub people: HashSet<&'a str>,
     pub edges: Vec<[Vec2; 2]>,
+    pub families: Vec<(&'a str, std::ops::Range<usize>)>,
 }
 
 impl Layout {
     pub fn relation_label(&self, id: &str) -> &str {
         self.links.get(id).map_or("Fokusperson", |link| &link.label)
+    }
+    pub fn is_side_relative(&self, id: &str) -> bool {
+        SIDE_CARD.contains(&self.relation_label(id))
     }
     pub fn build(db: &Archive, focus: &str) -> Self {
         Self::with_side_groups(db, focus, 0)
@@ -376,12 +380,14 @@ impl Layout {
     }
     pub fn trace<'a>(&'a self, mut id: &'a str) -> Trace<'a> {
         let mut people = HashSet::from([id]);
+        let mut families = Vec::new();
         let mut edges = Vec::new();
         let port = vec2(0., CARD.y * 0.5);
         while let Some(link) = self.links.get(id) {
             let next = link.previous.as_str();
             let a = self.positions[id];
             let b = self.positions[next];
+            let start = edges.len();
             match self.connectors[&link.family] {
                 Connector::Rail(y) => {
                     let rail_a = vec2(a.x, y);
@@ -411,10 +417,15 @@ impl Layout {
                     }
                 }
             }
+            families.push((link.family.as_str(), start..edges.len()));
             people.insert(next);
             id = next;
         }
-        Trace { people, edges }
+        Trace {
+            people,
+            edges,
+            families,
+        }
     }
 }
 

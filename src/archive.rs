@@ -34,23 +34,15 @@ pub struct Event {
     pub sources: Vec<Citation>,
 }
 impl Person {
-    pub fn lifespan(&self, today: NaiveDate) -> String {
+    pub fn lifespan(&self) -> String {
         let years = self.years();
         let event = |label| self.events.iter().find(|e| e.label == label);
         let Some(birth) = event("Födelse").and_then(|e| DateSpan::parse(&e.date)) else {
             return years;
         };
-        let death = event("Död");
-        let end = match death {
-            Some(e) => DateSpan::parse(&e.date),
-            None if event("Begravning").is_none() => Some(DateSpan {
-                first: today,
-                last: today,
-                approx: false,
-            }),
-            None => None,
+        let Some(end) = event("Död").and_then(|e| DateSpan::parse(&e.date)) else {
+            return years;
         };
-        let Some(end) = end else { return years };
         if end.last < birth.first {
             return years;
         }
@@ -90,7 +82,7 @@ impl Person {
         };
         match (year("Födelse"), year("Död")) {
             ("", "") => String::new(),
-            (b, "") => format!("f. {b}"),
+            (b, "") => format!("{b}-"),
             ("", d) => format!("d. {d}"),
             (b, d) => format!("{b}–{d}"),
         }
@@ -513,7 +505,7 @@ mod age_tests {
             "0 @I@ INDI\n1 BIRT\n2 DATE {birth}\n{death}\n0 TRLR"
         ))
         .unwrap();
-        archive.people["@I@"].lifespan(NaiveDate::from_ymd_opt(2026, 12, 8).unwrap())
+        archive.people["@I@"].lifespan()
     }
     #[test]
     fn age_honors_birthday_and_precision() {
@@ -526,9 +518,14 @@ mod age_tests {
             "1946–2020 · 74 år"
         );
         assert_eq!(label("1946", "1 DEAT\n2 DATE 2020"), "1946–2020 · 73–74 år");
-        assert_eq!(label("9 DEC 1946", ""), "f. 1946 · 79 år");
-        assert_eq!(label("DEC 1946", ""), "f. 1946 · 79–80 år");
-        assert_eq!(label("1946", "1 DEAT Y"), "f. 1946");
-        assert_eq!(label("1946", "1 BURI"), "f. 1946");
+        assert_eq!(label("9 DEC 1946", ""), "1946-");
+        assert_eq!(label("DEC 1946", ""), "1946-");
+        assert_eq!(label("1946", "1 DEAT Y"), "1946-");
+        assert_eq!(label("1946", "1 BURI"), "1946-");
+        assert_eq!(label("10 JAN 1871", ""), "1871-");
+        assert_eq!(
+            label("10 JAN 1871", "1 DEAT\n2 DATE 18 JAN 1921"),
+            "1871–1921 · 50 år"
+        );
     }
 }
