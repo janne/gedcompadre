@@ -293,10 +293,12 @@ impl Gallery {
                 let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
                 ui.painter()
                     .rect_filled(rect, 4., egui::Color32::from_black_alpha(10));
-                ui.put(
+                // Paint rather than add the spinner so the layout continues below the box.
+                egui::Spinner::new().paint_at(
+                    ui,
                     egui::Rect::from_center_size(rect.center(), egui::vec2(24., 24.)),
-                    egui::Spinner::new(),
                 );
+                ui.ctx().request_repaint();
             }
             if let Some(Ok(texture)) = &self.preview {
                 let image = egui::Image::new(texture)
