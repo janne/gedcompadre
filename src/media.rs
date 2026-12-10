@@ -298,37 +298,58 @@ fn open_audio(path: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
     #[test]
-    #[ignore = "kräver den lokala GEDCOM-exporten med mediefiler"]
-    fn opens_local_gedcom_zip_with_media() {
-        let path = Path::new("data/GEDCOM 2026-12-09.zip");
-        let (db, gallery) = Gallery::from_zip(path).unwrap();
-        let events = db
-            .people
-            .values()
-            .flat_map(|p| &p.events)
-            .chain(db.families.values().flat_map(|f| &f.events));
-        assert_eq!(events.clone().filter(|e| e.label == "Vigsel").count(), 9485);
-        assert_eq!(
-            events.clone().map(|e| e.sources.len()).sum::<usize>(),
-            107486
-        );
-        assert_eq!(db.sources.len(), 302);
-        let files: std::collections::HashSet<_> = gallery
-            .by_person
-            .values()
-            .flatten()
-            .map(|item| &item.path)
-            .collect();
-        assert_eq!(files.iter().filter(|p| extension(p) == "jpg").count(), 345);
-        assert_eq!(files.iter().filter(|p| extension(p) == "wav").count(), 2);
-        let first = db
-            .order
-            .iter()
-            .filter_map(|id| gallery.by_person.get(id))
-            .flatten()
-            .find(|item| extension(&item.path) == "jpg")
+    fn opens_zipped_family_events_sources_and_media() {
+        use std::{fs::File, io::Write};
+        use zip::{ZipWriter, write::SimpleFileOptions};
+
+        let ged = b"0 HEAD
+0 @A@ INDI
+1 OBJE
+2 FILE media/portrait.jpg
+2 TITL Testportratt
+0 @B@ INDI
+0 @F@ FAM
+1 HUSB @A@
+1 WIFE @B@
+1 MARR
+2 SOUR @S@
+1 OBJE
+2 FILE media/sound.wav
+0 @S@ SOUR
+1 TITL Testregister
+0 TRLR";
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+            .encode(&[10, 20, 30], 1, 1, image::ExtendedColorType::Rgb8)
             .unwrap();
-        let texture = load_texture(&egui::Context::default(), &first.path).unwrap();
-        assert!(texture.size()[0] > 0);
+        // One silent 16-bit mono sample at 8000 Hz.
+        let wav = b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x02\0\0\0\0\0";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("familj.zip");
+        let mut zip = ZipWriter::new(File::create(&path).unwrap());
+        for (name, bytes) in [
+            ("export/familj.ged", ged.as_slice()),
+            ("export/media/portrait.jpg", jpeg.as_slice()),
+            ("export/media/sound.wav", wav.as_slice()),
+        ] {
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        drop(zip.finish().unwrap());
+
+        let (db, gallery) = Gallery::from_zip(&path).unwrap();
+        let marriage = &db.families["@F@"].events[0];
+        assert_eq!(marriage.label, "Vigsel");
+        assert_eq!(marriage.sources.len(), 1);
+        assert_eq!(db.sources["@S@"], "Testregister");
+        let items = &gallery.by_person["@A@"];
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].caption, "Testportratt");
+        let texture = load_texture(&egui::Context::default(), &items[0].path).unwrap();
+        assert!(texture.size().iter().all(|&dimension| dimension > 0));
+        let partner_items = &gallery.by_person["@B@"];
+        assert_eq!(partner_items.len(), 1);
+        assert_eq!(partner_items[0].path, items[1].path);
+        assert_eq!(std::fs::read(&items[1].path).unwrap(), wav);
     }
 }

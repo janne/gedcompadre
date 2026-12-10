@@ -1,0 +1,126 @@
+name: Testa och bygg Gedcompadre
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Rust-tester
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable test --locked --all-targets
+
+  build:
+    name: Bygg ${{ matrix.package }}
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            package: Gedcompadre-macOS-arm64
+          - runner: ubuntu-22.04
+            package: Gedcompadre-Linux-x64
+          - runner: windows-2022
+            package: Gedcompadre-Windows-x64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+
+      - name: Installera Linux-bibliotek
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev
+
+      - name: Hitta Windows SDK:s resurskompilator
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $sdk = "${env:ProgramFiles(x86)}\Windows Kits\10\bin"
+          $rc = Get-ChildItem "$sdk\*\x64\rc.exe" |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
+            Select-Object -First 1
+          if (!$rc) { throw "Windows SDK saknar rc.exe" }
+          $rc.Directory.FullName >> $env:GITHUB_PATH
+
+      - run: cargo +stable build --release --locked
+
+      - name: Paketera Mac-appen
+        if: runner.os == 'macOS'
+        run: |
+          contents=dist/Gedcompadre.app/Contents
+          mkdir -p "$contents/MacOS" "$contents/Resources"
+          install -m 755 target/release/gedcompadre "$contents/MacOS/Gedcompadre"
+          cp packaging/macos/Info.plist "$contents/"
+          cp src/icons/Gedcompadre.icns "$contents/Resources/"
+          codesign --force --sign - dist/Gedcompadre.app
+          codesign --verify --strict dist/Gedcompadre.app
+          cd dist
+          zip -qr Gedcompadre-macOS-arm64.zip Gedcompadre.app
+
+      - name: Paketera Linux-programmet
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist
+          install -m 755 target/release/gedcompadre dist/Gedcompadre
+          cp packaging/linux/Gedcompadre.desktop src/icons/Gedcompadre.png dist/
+          cd dist
+          zip -q Gedcompadre-Linux-x64.zip Gedcompadre Gedcompadre.desktop Gedcompadre.png
+
+      - name: Paketera Windows-programmet
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist
+          Copy-Item target/release/gedcompadre.exe dist/Gedcompadre.exe
+          Compress-Archive -Path dist/Gedcompadre.exe -DestinationPath dist/Gedcompadre-Windows-x64.zip
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/${{ matrix.package }}.zip
+          archive: false
+          if-no-files-found: error
+
+  release:
+    name: Publicera release
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: Gedcompadre-*.zip
+          path: dist
+          merge-multiple: true
+          skip-decompress: true
+
+      - name: Publicera de tre paketen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="build-$GITHUB_RUN_NUMBER"
+          packages=(dist/Gedcompadre-{macOS-arm64,Linux-x64,Windows-x64}.zip)
+          for package in "${packages[@]}"; do
+            unzip -tq "$package"
+          done
+          if draft=$(gh release view "$tag" --json isDraft --jq '.isDraft'); then
+            if [[ "$draft" == false ]]; then exit 0; fi
+          else
+            gh release create "$tag" --draft --target "$GITHUB_SHA" \
+              --title "Gedcompadre · bygge $GITHUB_RUN_NUMBER" --generate-notes
+          fi
+          gh release upload "$tag" "${packages[@]}" --clobber
+          gh release edit "$tag" --draft=false

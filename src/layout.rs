@@ -18,6 +18,7 @@ const SIDE_CARD: [&str; 5] = ["Syskon", "Kusin", "Syssling", "Fyrmänning", "Fem
 
 #[derive(Default)]
 pub struct Layout {
+    pub side_counts: [usize; SIDE_GROUPS.len()],
     pub positions: HashMap<String, Vec2>,
     pub edges: Vec<[Vec2; 2]>,
     pub ancestor_junctions: Vec<Vec2>,
@@ -74,6 +75,7 @@ impl Layout {
             for id in &db.families[fid].children {
                 if db.people.contains_key(id) && included.insert(id) {
                     if id != focus {
+                        layout.side_counts[0] += 1;
                         layout.links.insert(
                             id.clone(),
                             Link {
@@ -185,9 +187,7 @@ impl Layout {
                 frontier = next;
             }
         }
-        if depth > 0 {
-            layout.add_side_branches(db, focus, depth, &mut families, &mut visited_families);
-        }
+        layout.add_side_branches(db, focus, depth, &mut families, &mut visited_families);
         let mut sibling_rails: Vec<(f32, f32, f32)> = Vec::new();
         for (fid, ancestors) in families {
             let f = &db.families[fid];
@@ -291,7 +291,9 @@ impl Layout {
         }
         let mut ancestors = vec![focus];
         let mut seen_ancestors = HashSet::from([focus]);
-        for degree in 1..=depth.min(SIDE_CARD.len() - 1) {
+        // Track the undisplayed branches as well to count each menu group.
+        let mut hidden = HashSet::new();
+        for degree in 1..SIDE_CARD.len() {
             let mut parents = Vec::new();
             for ancestor in ancestors {
                 for fid in &db.people[ancestor].origins {
@@ -320,7 +322,7 @@ impl Layout {
                                     continue;
                                 }
                                 // A previously drawn branch has a closer relationship.
-                                if self.positions.contains_key(id) {
+                                if self.positions.contains_key(id) || hidden.contains(id) {
                                     continue;
                                 }
                                 layer.push((from, fid, id));
@@ -336,10 +338,15 @@ impl Layout {
                 if frontier.is_empty() {
                     continue;
                 }
+                self.side_counts[degree] += frontier.len();
                 let mut needed: HashSet<_> = frontier.into_iter().collect();
                 for layer in layers.iter_mut().rev() {
                     layer.retain(|&(_, _, id)| needed.contains(id));
                     needed = layer.iter().map(|&(from, _, _)| from).collect();
+                }
+                if degree > depth {
+                    hidden.extend(layers.iter().flatten().map(|&(_, _, id)| id));
+                    continue;
                 }
                 let left = self.positions[ancestor].x < 0.;
                 for (step, layer) in layers.into_iter().enumerate() {
@@ -458,6 +465,7 @@ mod tests {
         let db = crate::archive::parse(&ged).unwrap();
         for depth in 0..=4 {
             let view = Layout::with_side_groups(&db, "@A0@", depth);
+            assert_eq!(view.side_counts, [2, 1, 1, 1, 1]);
             for (degree, label) in SIDE_CARD.iter().enumerate() {
                 let id = format!("@C{degree}-{degree}@");
                 assert_eq!(view.positions.contains_key(&id), degree <= depth);

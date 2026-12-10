@@ -451,12 +451,20 @@ impl eframe::App for Explorer {
                         }
                         ui.separator();
                         let previous = self.side_depth;
+                        let counts = &self.layout.side_counts;
+                        let group_label = |depth: usize| {
+                            format!("{} ({})", layout::SIDE_GROUPS[depth], counts[depth])
+                        };
                         egui::ComboBox::from_id_salt("sidogrenar")
-                            .selected_text(layout::SIDE_GROUPS[self.side_depth])
+                            .selected_text(group_label(self.side_depth))
                             .show_ui(ui, |ui| {
                                 ui.label("Visa släktingar till och med");
-                                for (depth, label) in layout::SIDE_GROUPS.iter().enumerate() {
-                                    ui.selectable_value(&mut self.side_depth, depth, *label);
+                                for depth in 0..layout::SIDE_GROUPS.len() {
+                                    ui.selectable_value(
+                                        &mut self.side_depth,
+                                        depth,
+                                        group_label(depth),
+                                    );
                                 }
                             });
                         if self.side_depth != previous {
@@ -556,36 +564,43 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "kräver en lokal GEDCOM-fil i data/"]
-    fn local_archive() {
+    fn discovers_and_reopens_a_family_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("export");
+        std::fs::create_dir(&folder).unwrap();
+        let file = folder.join("familj.ged");
+        std::fs::write(
+            &file,
+            "0 HEAD
+1 _HOME @P@
+0 @P@ INDI
+1 NAME Alva /Exempel/
+0 @C@ INDI
+1 NAME Bo /Exempel/
+0 @X@ INDI
+1 NAME Kim /Annan/
+0 @F@ FAM
+1 WIFE @P@
+1 CHIL @C@
+0 TRLR",
+        )
+        .unwrap();
+
         let mut app = Explorer::default();
-        app.open_folder(Path::new("data"));
-        assert!(app.file.as_ref().is_some_and(|p| p.is_absolute()));
-        let reopened = Explorer::new(app.file.clone(), None);
-        assert_eq!(app.file, reopened.file);
-        assert_eq!(app.db.people.len(), reopened.db.people.len());
-        assert!(app.file.is_some());
-        assert!(app.layout.positions.contains_key(&app.selected));
-        assert!(app.layout.positions.len() < app.db.people.len());
-        let positions = app
-            .layout
-            .positions
-            .values()
-            .map(|pos| (pos.x.to_bits(), pos.y.to_bits()))
-            .collect::<std::collections::HashSet<_>>();
-        assert_eq!(positions.len(), app.layout.positions.len());
-        assert!(!app.db.search(&app.selected).is_empty());
-        let family = app
-            .db
-            .families
-            .values()
-            .find(|f| !f.adults.is_empty() && !f.children.is_empty())
-            .unwrap();
-        let parent = family.adults[0].clone();
-        let child = family.children[0].clone();
-        assert!(app.db.people.contains_key(&parent) && app.db.people.contains_key(&child));
-        app.select(parent.clone());
-        app.select(child);
-        assert_eq!(app.back.last(), Some(&parent));
+        app.open_folder(dir.path());
+        assert_eq!(app.file.as_ref(), Some(&file));
+        let mut reopened = Explorer::new(app.file.clone(), None);
+        assert_eq!(reopened.file, app.file);
+        assert_eq!(reopened.selected, "@P@");
+        assert_eq!(reopened.db.people.len(), 3);
+        assert_eq!(reopened.layout.positions.len(), 2);
+        assert_ne!(
+            reopened.layout.positions["@P@"],
+            reopened.layout.positions["@C@"]
+        );
+        assert_eq!(reopened.db.search("Bo Exempel"), ["@C@"]);
+        reopened.select("@C@".into());
+        assert_eq!(reopened.selected, "@C@");
+        assert_eq!(reopened.back, ["@P@"]);
     }
 }
