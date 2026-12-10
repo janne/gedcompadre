@@ -12,6 +12,8 @@ const THUMB: u32 = 128;
 pub struct Item {
     path: PathBuf,
     caption: String,
+    /// The file name in the export, used when saving a copy.
+    name: String,
 }
 struct LoadingImage {
     path: PathBuf,
@@ -26,6 +28,20 @@ struct ThumbWorkers {
     jobs: mpsc::Sender<(String, PathBuf)>,
     done: mpsc::Receiver<(String, Option<egui::ColorImage>)>,
 }
+/// Zoom relative to fitting the whole picture, and pan in screen points.
+#[derive(Clone, Copy)]
+struct ImageView {
+    zoom: f32,
+    pan: egui::Vec2,
+}
+impl Default for ImageView {
+    fn default() -> Self {
+        Self {
+            zoom: 1.,
+            pan: egui::Vec2::ZERO,
+        }
+    }
+}
 #[derive(Default)]
 pub struct Gallery {
     by_person: HashMap<String, Vec<Item>>,
@@ -37,6 +53,8 @@ pub struct Gallery {
     index: usize,
     preview: Option<Result<egui::TextureHandle, String>>,
     enlarged: bool,
+    view: ImageView,
+    export_note: Option<String>,
     loading: Option<LoadingImage>,
     /// Pixel sizes read from the file headers, to reserve space while loading.
     sizes: HashMap<PathBuf, Option<egui::Vec2>>,
@@ -101,7 +119,16 @@ impl Gallery {
                         } else {
                             reference.title.clone()
                         };
-                        items.push(Item { path, caption });
+                        let name = relative
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned();
+                        items.push(Item {
+                            path,
+                            caption,
+                            name,
+                        });
                     }
                 }
             }
@@ -215,6 +242,7 @@ impl Gallery {
             self.preview = None;
             self.enlarged = false;
         }
+        let mut export = false;
         let Some(items) = self.by_person.get(id) else {
             return;
         };
@@ -225,11 +253,15 @@ impl Gallery {
                 if ui.small_button("‹").on_hover_text("Föregående").clicked() {
                     self.index = (self.index + items.len() - 1) % items.len();
                     self.preview = None;
+                    self.view = ImageView::default();
+                    self.export_note = None;
                 }
                 ui.small(format!("{}/{}", self.index + 1, items.len()));
                 if ui.small_button("›").on_hover_text("Nästa").clicked() {
                     self.index = (self.index + 1) % items.len();
                     self.preview = None;
+                    self.view = ImageView::default();
+                    self.export_note = None;
                 }
             }
         });
@@ -306,17 +338,60 @@ impl Gallery {
                     .sense(egui::Sense::click());
                 if ui.add(image).on_hover_text("Visa större bild").clicked() {
                     self.enlarged = true;
+                    self.view = ImageView::default();
+                    self.export_note = None;
                 }
                 if self.enlarged {
-                    egui::Window::new("Bildvisning")
+                    let picture = texture.size_vec2();
+                    let fit = (ui.ctx().screen_rect().size() * 0.8 / picture)
+                        .min_elem()
+                        .min(1.);
+                    let title = if item.caption.is_empty() {
+                        "Bildvisning"
+                    } else {
+                        item.caption.as_str()
+                    };
+                    egui::Window::new(title)
+                        .id(egui::Id::new("bildvisning"))
                         .open(&mut self.enlarged)
+                        .collapsible(false)
+                        .resizable(true)
+                        .default_size(picture * fit + egui::vec2(0., 36.))
+                        .min_size(egui::vec2(260., 200.))
                         .show(ui.ctx(), |ui| {
-                            ui.add(
-                                egui::Image::new(texture)
-                                    .max_size(ui.ctx().screen_rect().size() * 0.8),
-                            );
+                            ui.horizontal(|ui| {
+                                export = ui.button("Exportera…").clicked();
+                                if ui
+                                    .button("Anpassa")
+                                    .on_hover_text("Visa hela bilden")
+                                    .clicked()
+                                {
+                                    self.view = ImageView::default();
+                                }
+                                if let Some(note) = &self.export_note {
+                                    ui.small(note);
+                                }
+                            });
+                            view_image(ui, texture, &mut self.view);
                         });
                 }
+            }
+        }
+        if export {
+            let ext = extension(&item.path);
+            if let Some(dest) = rfd::FileDialog::new()
+                .set_title("Exportera bild")
+                .set_file_name(&item.name)
+                .add_filter("Bild", &[ext.as_str()])
+                .save_file()
+            {
+                self.export_note = Some(match std::fs::copy(&item.path, &dest) {
+                    Ok(_) => format!(
+                        "Sparad som {}",
+                        dest.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                    Err(e) => format!("Bilden kunde inte sparas. {e}"),
+                });
             }
         }
         if let Some(Err(message)) = &self.preview {
@@ -334,6 +409,51 @@ fn extension(path: &Path) -> String {
         .unwrap_or_default()
         .to_string_lossy()
         .to_ascii_lowercase()
+}
+/// Show the picture filling the available space. Drag to pan, scroll or pinch
+/// to zoom around the pointer and double-click to see the whole picture again.
+fn view_image(ui: &mut egui::Ui, texture: &egui::TextureHandle, view: &mut ImageView) {
+    let (area, response) =
+        ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+    let picture = texture.size_vec2();
+    let fit = (area.size() / picture).min_elem();
+    if response.double_clicked() {
+        *view = ImageView::default();
+    }
+    if response.dragged() {
+        view.pan += response.drag_delta();
+    }
+    if response.hovered()
+        && let Some(mouse) = response.hover_pos()
+    {
+        let factor = ui.input(|i| {
+            let pinch = i.zoom_delta();
+            if pinch != 1. {
+                pinch
+            } else {
+                (i.smooth_scroll_delta.y * 0.006).exp()
+            }
+        });
+        if factor != 1. {
+            let zoom = (view.zoom * factor).clamp(0.2, 40.);
+            let anchor = mouse - area.center();
+            view.pan = anchor + (view.pan - anchor) * (zoom / view.zoom);
+            view.zoom = zoom;
+        }
+    }
+    let rect = egui::Rect::from_center_size(area.center() + view.pan, picture * fit * view.zoom);
+    ui.painter_at(area).image(
+        texture.id(),
+        rect,
+        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+        egui::Color32::WHITE,
+    );
+    let cursor = if response.dragged() {
+        egui::CursorIcon::Grabbing
+    } else {
+        egui::CursorIcon::Grab
+    };
+    response.on_hover_cursor(cursor);
 }
 fn spawn_workers(ctx: &egui::Context) -> ThumbWorkers {
     let (jobs, queue) = mpsc::channel::<(String, PathBuf)>();
@@ -371,17 +491,22 @@ fn load_thumbnail(path: &Path) -> Option<egui::ColorImage> {
     ))
 }
 fn load_texture(ctx: &egui::Context, path: &Path) -> Result<egui::TextureHandle, String> {
+    // Large enough to stay sharp when zoomed in the picture viewer.
+    let side = ctx.input(|i| i.max_texture_side).min(4096) as u32;
     let img = image::ImageReader::open(path)
         .map_err(|_| "Bilden kunde inte öppnas.")?
         .decode()
         .map_err(|_| "Bilden kunde inte läsas.")?
-        .thumbnail(1400, 1400)
+        .thumbnail(side, side)
         .to_rgba8();
     let data = egui::ColorImage::from_rgba_unmultiplied(
         [img.width() as usize, img.height() as usize],
         img.as_raw(),
     );
-    Ok(ctx.load_texture("personbild", data, egui::TextureOptions::LINEAR))
+    // Mipmaps keep the large texture smooth when shown small in the side panel.
+    let options = egui::TextureOptions::LINEAR
+        .with_mipmap_mode(Some(egui::TextureFilter::Linear));
+    Ok(ctx.load_texture("personbild", data, options))
 }
 #[cfg(windows)]
 fn open_audio(path: &Path) -> std::io::Result<()> {
