@@ -341,6 +341,11 @@ impl Gallery {
                     self.view = ImageView::default();
                     self.export_note = None;
                 }
+                if self.enlarged
+                    && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+                {
+                    self.enlarged = false;
+                }
                 if self.enlarged {
                     let picture = texture.size_vec2();
                     let fit = (ui.ctx().screen_rect().size() * 0.8 / picture)
