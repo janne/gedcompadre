@@ -2,8 +2,8 @@ use crate::archive::Archive;
 use eframe::egui::{Rect, Vec2, vec2};
 use std::collections::{HashMap, HashSet};
 
-pub const CARD: Vec2 = vec2(166., 76.);
-const DX: f32 = 190.;
+pub const CARD: Vec2 = vec2(216., 76.);
+const DX: f32 = 240.;
 const DY: f32 = 132.;
 
 // Each step includes the nearer groups as well.

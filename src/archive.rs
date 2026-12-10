@@ -26,6 +26,8 @@ pub struct Person {
 pub struct MediaRef {
     pub file: String,
     pub title: String,
+    /// Marked as the person's main picture (`_PRIM Y`).
+    pub primary: bool,
 }
 #[derive(Default)]
 pub struct Event {
@@ -282,6 +284,7 @@ fn media(children: &[Line]) -> MediaRef {
                 }
             }
             "TITL" => item.title = text(field, sub),
+            "_PRIM" => item.primary = field.value.trim().eq_ignore_ascii_case("Y"),
             _ => {}
         }
     }
