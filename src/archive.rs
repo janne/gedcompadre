@@ -13,11 +13,14 @@ pub struct Person {
     pub id: String,
     pub name: String,
     pub sex: Option<char>,
+    pub death_recorded: bool,
+    pub burial_recorded: bool,
     pub events: Vec<Event>,
     pub media: Vec<MediaRef>,
     pub origins: Vec<String>,
     pub households: Vec<String>,
-    search: String,
+    search_names: Vec<(String, String)>,
+    pedigrees: HashMap<String, String>,
 }
 #[derive(Default)]
 pub struct MediaRef {
@@ -34,6 +37,12 @@ pub struct Event {
     pub sources: Vec<Citation>,
 }
 impl Person {
+    pub fn pedigree(&self, family: &str) -> &str {
+        self.pedigrees
+            .get(family)
+            .map(String::as_str)
+            .unwrap_or("unspecified")
+    }
     pub fn lifespan(&self) -> String {
         let years = self.years();
         let event = |label| self.events.iter().find(|e| e.label == label);
@@ -294,17 +303,29 @@ fn read_record(db: &mut Archive, record: &[Line]) -> Result<(), String> {
             for (field, sub) in fields(body) {
                 match field.tag {
                     "NAME" => {
-                        if p.name.is_empty() {
-                            p.name = field
-                                .value
-                                .replace('/', " ")
-                                .split_whitespace()
-                                .collect::<Vec<_>>()
-                                .join(" ");
+                        let name = field
+                            .value
+                            .replace('/', " ")
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        if !name.is_empty() && !p.search_names.iter().any(|(n, _)| n == &name) {
+                            if p.name.is_empty() {
+                                p.name.clone_from(&name);
+                            }
+                            p.search_names.push((name, String::new()));
                         }
                         for (note, sub) in fields(sub).filter(|(n, _)| n.tag == "NOTE") {
                             p.events.extend(event(note, sub));
                         }
+                    }
+                    "DEAT" => {
+                        p.death_recorded |= !field.value.eq_ignore_ascii_case("N");
+                        p.events.extend(event(field, sub));
+                    }
+                    "BURI" => {
+                        p.burial_recorded |= !field.value.eq_ignore_ascii_case("N");
+                        p.events.extend(event(field, sub));
                     }
                     "SEX" => {
                         p.sex = field
@@ -313,7 +334,15 @@ fn read_record(db: &mut Archive, record: &[Line]) -> Result<(), String> {
                             .next()
                             .filter(|s| matches!(s, 'F' | 'M'))
                     }
-                    "FAMC" => add(&mut p.origins, field.value),
+                    "FAMC" => {
+                        add(&mut p.origins, field.value);
+                        if let Some((kind, _)) =
+                            fields(sub).find(|(f, _)| f.tag == "PEDI" && !f.value.is_empty())
+                        {
+                            p.pedigrees
+                                .insert(field.value.into(), kind.value.to_lowercase());
+                        }
+                    }
                     "FAMS" => add(&mut p.households, field.value),
                     "OBJE" => p.media.push(media(sub)),
                     _ => p.events.extend(event(field, sub)),
@@ -395,7 +424,13 @@ pub fn parse(input: &str) -> Result<Archive, String> {
         if p.name.is_empty() {
             p.name = "Okänt namn".into();
         }
-        p.search = format!("{} {} {}", p.name, p.id, p.years()).to_lowercase();
+        if p.search_names.is_empty() {
+            p.search_names.push((p.name.clone(), String::new()));
+        }
+        let suffix = format!("{} {}", p.id, p.years());
+        for (name, key) in &mut p.search_names {
+            *key = search_key(&format!("{name} {suffix}"));
+        }
         for f in &p.origins {
             add(&mut db.families.entry(f.clone()).or_default().children, id);
         }
@@ -451,15 +486,29 @@ fn swedish_date(date: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
+fn search_key(text: &str) -> String {
+    icu_normalizer::DecomposingNormalizer::new_nfd()
+        .normalize_iter(text.chars().flat_map(char::to_lowercase))
+        .filter(|c| !('\u{0300}'..='\u{036f}').contains(c))
+        .collect()
+}
 impl Archive {
     pub fn search(&self, query: &str) -> Vec<String> {
-        let q = query.to_lowercase();
-        let words: Vec<_> = q.split_whitespace().collect();
-        self.order
-            .iter()
-            .filter(|id| words.iter().all(|w| self.people[*id].search.contains(w)))
-            .cloned()
+        self.search_matches(query)
+            .map(|(p, _)| p.id.clone())
             .collect()
+    }
+    pub fn search_matches(&self, query: &str) -> impl Iterator<Item = (&Person, &str)> {
+        let q = search_key(query);
+        let words: Vec<String> = q.split_whitespace().map(str::to_owned).collect();
+        self.order.iter().filter_map(move |id| {
+            let p = &self.people[id];
+            let (name, _) = p
+                .search_names
+                .iter()
+                .find(|(_, key)| words.iter().all(|w| key.contains(w)))?;
+            Some((p, name.as_str()))
+        })
     }
     pub fn read(path: &Path) -> Result<Self, String> {
         let bytes = fs::read(path).map_err(|_| {
@@ -469,6 +518,43 @@ impl Archive {
             .map_err(|_| "Filen behöver vara en GEDCOM-export i UTF-8.".to_string())?;
         parse(input)
     }
+}
+pub fn open_zip(path: &Path) -> Result<(zip::ZipArchive<fs::File>, String, Archive), String> {
+    let (zip, name, input) = read_zip_document(path)?;
+    Ok((zip, name, parse(&input)?))
+}
+
+pub fn read_zip_document(
+    path: &Path,
+) -> Result<(zip::ZipArchive<fs::File>, String, String), String> {
+    use std::{fs::File, io::Read};
+    let fail = |e: std::io::Error| format!("Zipfilen kunde inte läsas. {e}");
+    let mut zip = zip::ZipArchive::new(File::open(path).map_err(fail)?)
+        .map_err(|e| format!("Ogiltig zipfil. {e}"))?;
+    let mut documents = zip
+        .file_names()
+        .filter(|n| !n.starts_with("__MACOSX/") && n.to_lowercase().ends_with(".ged"));
+    let name = documents
+        .next()
+        .ok_or("Zipfilen saknar en GEDCOM-fil.")?
+        .to_owned();
+    if documents.next().is_some() {
+        return Err(
+            "Zipfilen innehåller flera GEDCOM-filer. Packa upp den och välj en av dem.".into(),
+        );
+    }
+    drop(documents);
+    let mut input = String::new();
+    const MAX_GED: u64 = 512 << 20;
+    zip.by_name(&name)
+        .map_err(|e| e.to_string())?
+        .take(MAX_GED + 1)
+        .read_to_string(&mut input)
+        .map_err(|_| "GEDCOM-filen kunde inte läsas som UTF-8.")?;
+    if input.len() as u64 > MAX_GED {
+        return Err("GEDCOM-filen är för stor.".into());
+    }
+    Ok((zip, name, input))
 }
 pub fn discover(dir: &Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();

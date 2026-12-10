@@ -55,6 +55,13 @@ jobs:
 
       - run: cargo +stable build --release --locked
 
+      - name: Kopiera guide och AI-skill
+        shell: bash
+        run: |
+          mkdir -p dist/skills
+          cp packaging/README.md dist/README.md
+          cp -R skills/gedcompadre dist/skills/
+
       - name: Paketera Mac-appen
         if: runner.os == 'macOS'
         run: |
@@ -65,8 +72,9 @@ jobs:
           cp src/icons/Gedcompadre.icns "$contents/Resources/"
           codesign --force --sign - dist/Gedcompadre.app
           codesign --verify --strict dist/Gedcompadre.app
+          install -m 755 target/release/ged dist/ged
           cd dist
-          zip -qr Gedcompadre-macOS-arm64.zip Gedcompadre.app
+          zip -qr Gedcompadre-macOS-arm64.zip Gedcompadre.app ged skills README.md
 
       - name: Paketera Linux-programmet
         if: runner.os == 'Linux'
@@ -74,16 +82,18 @@ jobs:
           mkdir -p dist
           install -m 755 target/release/gedcompadre dist/Gedcompadre
           cp packaging/linux/Gedcompadre.desktop src/icons/Gedcompadre.png dist/
+          install -m 755 target/release/ged dist/ged
           cd dist
-          zip -q Gedcompadre-Linux-x64.zip Gedcompadre Gedcompadre.desktop Gedcompadre.png
+          zip -qr Gedcompadre-Linux-x64.zip Gedcompadre Gedcompadre.desktop Gedcompadre.png ged skills README.md
 
       - name: Paketera Windows-programmet
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory dist
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/ged.exe dist/ged.exe
           Copy-Item target/release/gedcompadre.exe dist/Gedcompadre.exe
-          Compress-Archive -Path dist/Gedcompadre.exe -DestinationPath dist/Gedcompadre-Windows-x64.zip
+          Compress-Archive -Path dist/Gedcompadre.exe,dist/ged.exe,dist/skills,dist/README.md -DestinationPath dist/Gedcompadre-Windows-x64.zip
 
       - uses: actions/upload-artifact@v7
         with:

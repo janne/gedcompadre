@@ -1,0 +1,55 @@
+# Gedcompadre
+
+En svensk släktutforskare för macOS, Windows och Linux. Appen läser GEDCOM-filer lokalt. Sök på namn, årtal eller person-ID för att centrera personen i trädet. Trädet visar fokuspersonens partner och syskon samt alla registrerade släktled av anor och ättlingar. Menyn **Syskon** bestämmer hur långt ut i sidogrenarna trädet visar släktingar. Välj exempelvis **Sysslingar** för att även se kusiner, sysslingar och personerna som förbinder dem med fokuspersonen. Klicka på ett barn för att följa dess gren. Syskonen behåller sin inbördes ordning. **Anpassa zoom** anpassar zoomen till de synliga släktingarna. Sökningen omfattar hela arkivet. Dra bakgrunden för att panorera och zooma med rullhjulet, en nypgest eller knapparna. Personkortet i sidopanelen visar livshändelser och länkar till syskon. Bakåt och Framåt följer din besökshistorik. Cmd+F på Mac och Ctrl+F på Windows och Linux fokuserar sökfältet.
+
+## Öppna ett släktarkiv
+
+Klicka på **Öppna GEDCOM…** och välj din export. Om du använder Disgen behöver du först exportera släktträdet till GEDCOM.
+
+- **Zipfil** – öppna exempelvis `Ged.zip` direkt i appen. Det är en vanlig zipfil med exakt en `.ged`-fil i UTF-8. Bilder och ljud är valfria. Om `Släktträd.ged` hänvisar till `bilder/porträtt.jpg` lägger du mappen `bilder` bredvid GEDCOM-filen i arkivet och behåller bildens filnamn.
+- **Fristående eller uppackad GEDCOM-fil** – välj `.ged`-filen. Behåll bilder och ljud på de relativa sökvägar som anges i exporten.
+
+GEDCOM är standarden för själva släktuppgifterna. GEDCOM 7 beskriver också ett särskilt zipformat, GEDZIP (`.gdz`), där släktfilen heter `gedcom.ged` och ligger i arkivets rot. I en vanlig `.zip` som du öppnar med Gedcompadre kan släktfilen ha valfritt namn med ändelsen `.ged`. [FamilySearchs GEDCOM-specifikation](https://gedcom.io/specifications/FamilySearchGEDCOMv7.html#chapter-4-gedzip)
+
+På personkortet kan du bläddra bland JPEG- och PNG-bilder, läsa bildtexter och spela upp WAV-filer. Familjebilder visas hos båda parterna. Vid nästa start öppnas samma arkiv med den senast valda personen. Om du flyttar arkivet kan du välja det igen med **Öppna GEDCOM…**.
+
+## Kör på Linux
+
+Packa upp `Gedcompadre-Linux-x64.zip` och kör `./Gedcompadre` från den uppackade mappen. Versionen är byggd för x86-64 med Debian 12 som bas och stöder X11 och Wayland. För WAV-uppspelning används `aplay` (paketet `alsa-utils` på Debian).
+
+## Tidslinje och källor
+
+Personkortet visar exportens livshändelser i datumordning. Vigslar, skilsmässor och andra familjehändelser visas på båda parternas tidslinjer. Även inflyttningar, utflyttningar och yrken visas när de finns registrerade. Öppna **Textnotiser** för att läsa personens och familjens anteckningar. Under **Källhänvisningar** visas källtext eller källans titel tillsammans med eventuell sidhänvisning och citat.
+
+## Använd Gedcompadre med ChatGPT
+
+Med Codex i ChatGPTs datorapp kan du ställa frågor på svenska om ditt släktträd. Codex använder skillen för att välja rätt kommando och kör `ged` på din dator. Ett kostnadsfritt ChatGPT-konto räcker för lokal användning. [OpenAI:s guide till Codex med ChatGPT](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan)
+
+1. Packa upp Gedcompadre-paketet för din dator i en egen mapp utanför Disgen. Kopiera din GEDCOM-export till samma mapp som `ged` (på Windows `ged.exe`). Om exporten är en zipfil kan du låta den vara packad.
+2. Öppna din användarmapp och skapa undermapparna `.agents/skills` om de saknas. Kopiera sedan hela mappen `gedcompadre` från programpaketets `skills` dit. Kontrollera att filen nu ligger på `~/.agents/skills/gedcompadre/SKILL.md`, där `~` står för din användarmapp. På Windows kan du öppna användarmappen genom att skriva `%USERPROFILE%` i Utforskarens adressfält.
+3. Öppna ChatGPTs datorapp och logga in. Välj **Codex** och starta en lokal session i mappen som innehåller `ged` och din export.
+
+Prova följande fråga. Byt ut `Ged.zip` mot ditt filnamn.
+
+> Hur många personer finns i släktarkivet Ged.zip?
+
+Du kan sedan fråga vidare om samma arkiv. Byt ut namnen och person-ID:na i exemplen mot dem i din export.
+
+- ”Finns Anna Lind i arkivet? Hon kan ha hetat Berg tidigare. Sök på båda efternamnen och visa vilken namnform som gav träffen.”
+- ”Visa hela personkortet för I12. Vilka källor anges för födelsedatumet?”
+- ”Hur är I12 och I34 släkt? Beskriv relationen i ord och visa varje led mellan dem.”
+- ”Vilka är I12:s anor fyra generationer bakåt? Visa vilka föräldraband som är registrerade som födelse, adoption eller fosterrelation och vilka som är ospecificerade.”
+- ”Lista alla som härstammar från paret I12 och I15. Ta med deras ättlingars partner och visa bara personer som saknar både döds- och begravningsuppgift.”
+- ”Finns det möjliga dubletter i arkivet? Visa vilka uppgifter som talar för att två poster avser samma person.”
+
+Ged läser arkivet lokalt. Uppgifterna som kommandot returnerar kan skickas till ChatGPT.
+
+I en vanlig webbchatt kan du själv köra ett kommando och klistra in de rader du vill fråga om. Bifoga gärna `SKILL.md` som förklaring av kolumnerna.
+
+## Kommandoradsverktyget ged
+
+Med `ged` kan du söka efter personer, följa släktskap och jämföra GEDCOM-exporter. Du kan också granska möjliga dubletter och spara föreslagna ändringar i en ny export. Förvara ändringsförslag och nya exporter utanför Disgen-mapparna och `data/`.
+
+Programmen är inte signerade med ett Apple-utvecklar-ID. Om macOS stoppar Gedcompadre eller `ged` första gången, öppna **Systeminställningar → Integritet och säkerhet** och välj **Öppna ändå**. Du kan också köra `xattr -dr com.apple.quarantine .` i den uppackade mappen. Gör det bara för ett paket som du har hämtat från projektets GitHub-sida.
+
+Kör `./ged --help` i programpaketets mapp på Mac eller Linux, eller `.\ged.exe --help` i PowerShell, för att visa kommandon och argument. Assistentens instruktioner finns i `skills/gedcompadre/SKILL.md` i programpaketet.
