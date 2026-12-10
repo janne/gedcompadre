@@ -51,6 +51,14 @@ impl Camera {
     }
 }
 
+/// What a click in the tree asks for.
+pub enum Pick {
+    /// A single click chooses the person shown in the side panel.
+    Choose(String),
+    /// A double click makes the person the focus of the tree.
+    Focus(String),
+}
+
 pub struct Transition {
     old_layout: Layout,
     old_id: String,
@@ -102,11 +110,12 @@ pub fn show(
     ui: &mut Ui,
     db: &Archive,
     p: &Person,
+    chosen: &str,
     layout: &Layout,
     fit: bool,
     camera: &mut Camera,
     transition: &mut Option<Transition>,
-) -> Option<String> {
+) -> Option<Pick> {
     let (area, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let focus = layout.positions[&p.id];
     if fit && let Some(bounds) = layout.bounds {
@@ -151,6 +160,7 @@ pub fn show(
                 &response,
                 db,
                 &db.people[&motion.old_id],
+                "",
                 &motion.old_layout,
                 old,
                 false,
@@ -163,7 +173,7 @@ pub fn show(
     }
     let mut painter = painter;
     painter.multiply_opacity(opacity);
-    paint_tree(&painter, &response, db, p, layout, *camera, true)
+    paint_tree(&painter, &response, db, p, chosen, layout, *camera, true)
 }
 
 fn paint_tree(
@@ -171,10 +181,11 @@ fn paint_tree(
     response: &egui::Response,
     db: &Archive,
     p: &Person,
+    chosen: &str,
     layout: &Layout,
     camera: Camera,
     interactive: bool,
-) -> Option<String> {
+) -> Option<Pick> {
     let area = response.rect;
     let focus = layout.positions[&p.id];
     let origin = area.center() + camera.pan;
@@ -260,6 +271,16 @@ fn paint_tree(
     }
     let mut markers = egui::Mesh::default();
     let mut selection = None;
+    let mut chosen_rect = None;
+    let pick = |id: &str| {
+        if response.double_clicked() {
+            Some(Pick::Focus(id.to_owned()))
+        } else if response.clicked() {
+            Some(Pick::Choose(id.to_owned()))
+        } else {
+            None
+        }
+    };
     let view = world.expand2(CARD * 0.5);
     for (id, &pos) in &layout.positions {
         if !view.contains(pos.to_pos2()) {
@@ -284,9 +305,14 @@ fn paint_tree(
             focus_fill
         } else if emphasized {
             if female { palette::ROSE } else { palette::SAGE }
+        } else if female {
+            palette::ROSE_TINT
         } else {
-            palette::SURFACE
+            palette::SAGE_TINT
         };
+        if id == chosen {
+            chosen_rect = Some(rect);
+        }
         let border_width = if on_path { 3.0 } else { 1.0 };
         if overview {
             markers.add_colored_rect(rect, outline);
@@ -294,8 +320,8 @@ fn paint_tree(
             if interior.is_positive() {
                 markers.add_colored_rect(interior, fill);
             }
-            if hovered && response.clicked() {
-                selection = Some(id.clone());
+            if hovered {
+                selection = selection.or_else(|| pick(id));
             }
             continue;
         }
@@ -360,13 +386,22 @@ fn paint_tree(
             1,
             fg,
         );
-        if hovered && response.clicked() {
-            selection = Some(person.id.clone());
+        if hovered {
+            selection = selection.or_else(|| pick(id));
         }
     }
     if overview {
         painter.add(egui::Shape::mesh(markers));
         painter.circle_stroke(screen(focus), 6., Stroke::new(1.7_f32, INK));
+    }
+    if let Some(rect) = chosen_rect {
+        let width = if overview { 1.5 } else { 2.5 };
+        painter.rect_stroke(
+            rect.expand(width),
+            if overview { 1. } else { 8. },
+            Stroke::new(width, Color32::BLACK),
+            StrokeKind::Outside,
+        );
     }
     selection
 }

@@ -9,6 +9,9 @@ pub const SELECTED: Color32 = Color32::from_rgb(200, 217, 198);
 pub const SAGE_EDGE: Color32 = Color32::from_rgb(131, 151, 130);
 pub const RULE: Color32 = Color32::from_rgb(197, 203, 190);
 pub const GRID: Color32 = Color32::from_rgb(217, 214, 200);
+// Faint tints of SAGE and ROSE for people outside the close family.
+pub const SAGE_TINT: Color32 = Color32::from_rgb(242, 244, 236);
+pub const ROSE_TINT: Color32 = Color32::from_rgb(248, 238, 233);
 pub const ROSE: Color32 = Color32::from_rgb(240, 222, 216);
 pub const ROSE_EDGE: Color32 = Color32::from_rgb(178, 147, 139);
 pub const PLUM: Color32 = Color32::from_rgb(105, 68, 73);

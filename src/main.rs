@@ -49,7 +49,13 @@ struct Explorer {
     error: Option<String>,
     query: String,
     hits: Vec<String>,
+    hit: usize,
+    searching: bool,
+    focus_search: bool,
+    /// The focus person the tree is laid out around.
     selected: String,
+    /// The person shown in the side panel and framed in the tree.
+    chosen: String,
     layout: layout::Layout,
     side_depth: usize,
     gallery: media::Gallery,
@@ -130,7 +136,7 @@ impl Explorer {
                 *self = Self {
                     layout: layout::Layout::build(&db, &selected),
                     gallery,
-                    hits: db.order.clone(),
+                    chosen: selected.clone(),
                     selected,
                     db,
                     file: Some(std::path::absolute(&path).unwrap_or(path)),
@@ -152,18 +158,22 @@ impl Explorer {
             self.back.push(self.selected.clone());
             self.forward.clear();
             self.navigate(id, follow);
-        } else if !follow {
-            self.transition = None;
-            self.camera.focus();
+        } else {
+            self.chosen = id;
+            if !follow {
+                self.transition = None;
+                self.camera.focus();
+            }
         }
     }
     fn navigate(&mut self, id: String, follow: bool) {
         let mut target = self.camera;
-        if follow {
-            target.follow_card(self.layout.positions[&id].x);
+        if follow && let Some(pos) = self.layout.positions.get(&id) {
+            target.follow_card(pos.x);
         } else {
             target.focus();
         }
+        self.chosen = id.clone();
         let layout = layout::Layout::with_side_groups(&self.db, &id, self.side_depth);
         let old = std::mem::replace(&mut self.layout, layout);
         let previous = std::mem::replace(&mut self.selected, id);
@@ -179,6 +189,167 @@ impl Explorer {
             self.camera = target;
         }
     }
+    fn run_search(&mut self) {
+        self.hits = if self.query.trim().is_empty() {
+            Vec::new()
+        } else {
+            self.db.search(&self.query)
+        };
+        let q = self.query.trim().to_lowercase();
+        self.hit = self
+            .hits
+            .iter()
+            .position(|id| self.db.people[id].name.to_lowercase() == q)
+            .unwrap_or(0);
+        self.show_hit();
+    }
+    fn step_hit(&mut self, forward: bool) {
+        let n = self.hits.len();
+        if n > 0 {
+            self.hit = if forward {
+                (self.hit + 1) % n
+            } else {
+                (self.hit + n - 1) % n
+            };
+            self.show_hit();
+        }
+    }
+    fn show_hit(&mut self) {
+        if let Some(id) = self.hits.get(self.hit).cloned() {
+            self.select(id);
+        }
+    }
+    fn open_search(&mut self) {
+        self.searching = true;
+        self.focus_search = true;
+    }
+    fn search_panel(&mut self, ctx: &egui::Context, anchor: egui::Rect) {
+        let field = egui::Id::new("sökfält");
+        let focused = ctx.memory(|m| m.has_focus(field));
+        let mut step = None;
+        let mut close = false;
+        let mut changed = false;
+        ctx.input_mut(|i| {
+            use egui::{Key, Modifiers};
+            close = i.consume_key(Modifiers::NONE, Key::Escape);
+            if focused {
+                if i.consume_key(Modifiers::SHIFT, Key::Enter)
+                    || i.consume_key(Modifiers::NONE, Key::ArrowUp)
+                {
+                    step = Some(false);
+                } else if i.consume_key(Modifiers::NONE, Key::Enter)
+                    || i.consume_key(Modifiers::NONE, Key::ArrowDown)
+                {
+                    step = Some(true);
+                }
+            }
+        });
+        egui::Area::new(egui::Id::new("sökpanel"))
+            .order(egui::Order::Foreground)
+            .pivot(egui::Align2::RIGHT_TOP)
+            .fixed_pos(anchor.right_bottom() + egui::vec2(0., 8.))
+            .show(ctx, |ui| {
+                egui::Frame::NONE
+                    .fill(palette::SURFACE)
+                    .stroke(egui::Stroke::new(1_f32, palette::RULE))
+                    .corner_radius(14)
+                    .shadow(ui.visuals().popup_shadow)
+                    .inner_margin(egui::Margin::symmetric(12, 6))
+                    .show(ui, |ui| {
+                        ui.set_width(320.);
+                        ui.horizontal(|ui| {
+                            let (r, _) =
+                                ui.allocate_exact_size(egui::vec2(20., 30.), egui::Sense::hover());
+                            paint_icon(ui, r, Icon::Search, INK);
+                            let edit = ui.add(
+                                egui::TextEdit::singleline(&mut self.query)
+                                    .id(field)
+                                    .frame(false)
+                                    .desired_width(ui.available_width() - 48.)
+                                    .hint_text("Namn, årtal eller person-ID"),
+                            );
+                            if std::mem::take(&mut self.focus_search) {
+                                edit.request_focus();
+                            }
+                            changed = edit.changed();
+                            ui.separator();
+                            close |= icon_button(ui, true, Icon::Close, "Stäng sökningen");
+                        });
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            let many = self.hits.len() > 1;
+                            if icon_button(ui, many, Icon::Up, "Föregående träff") {
+                                step = Some(false);
+                            }
+                            if icon_button(ui, many, Icon::Down, "Nästa träff") {
+                                step = Some(true);
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let counter = match self.hits.len() {
+                                        _ if self.query.trim().is_empty() => String::new(),
+                                        0 => "Inga träffar".into(),
+                                        n => format!("{} / {n} träffar", self.hit + 1),
+                                    };
+                                    ui.label(RichText::new(counter).color(palette::MUTED));
+                                },
+                            );
+                        });
+                    });
+            });
+        if changed {
+            self.run_search();
+        }
+        if let Some(forward) = step {
+            self.step_hit(forward);
+            // Keep typing and stepping with the keyboard after clicking an arrow.
+            self.focus_search = !focused;
+        }
+        if close {
+            self.searching = false;
+        }
+    }
+}
+#[derive(Clone, Copy)]
+enum Icon {
+    Search,
+    Up,
+    Down,
+    Close,
+}
+fn paint_icon(ui: &Ui, r: egui::Rect, icon: Icon, color: egui::Color32) {
+    let c = r.center();
+    let p = ui.painter();
+    let stroke = egui::Stroke::new(1.6_f32, color);
+    let v = egui::vec2;
+    match icon {
+        Icon::Search => {
+            p.circle_stroke(c + v(-2., -2.), 5.5, stroke);
+            p.line_segment([c + v(2., 2.), c + v(6.5, 6.5)], stroke);
+        }
+        Icon::Up | Icon::Down => {
+            let d = if matches!(icon, Icon::Up) { 1. } else { -1. };
+            let tip = c + v(0., -7. * d);
+            p.line_segment([c + v(0., 7. * d), tip], stroke);
+            p.line_segment([c + v(-5., -2. * d), tip], stroke);
+            p.line_segment([c + v(5., -2. * d), tip], stroke);
+        }
+        Icon::Close => {
+            p.line_segment([c + v(-5., -5.), c + v(5., 5.)], stroke);
+            p.line_segment([c + v(-5., 5.), c + v(5., -5.)], stroke);
+        }
+    }
+}
+fn icon_button(ui: &mut Ui, enabled: bool, icon: Icon, label: &str) -> bool {
+    let response = ui.add_enabled(
+        enabled,
+        egui::Button::new("").frame(false).min_size(egui::vec2(28., 28.)),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    let color = if enabled { INK } else { palette::MUTED };
+    paint_icon(ui, response.rect, icon, color);
+    response.on_hover_text(label).clicked()
 }
 fn history_arrow(ui: &mut Ui, enabled: bool, forward: bool, label: &str) -> bool {
     let response = ui.add_enabled(
@@ -236,43 +407,6 @@ fn heading(ui: &mut Ui, text: &str) {
     ui.label(title(text, 20.));
 }
 
-fn result_row(ui: &mut Ui, p: &archive::Person, selected: bool) -> bool {
-    let (r, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 42.), egui::Sense::click());
-    if selected || response.hovered() {
-        ui.painter()
-            .rect_filled(r, 5., if selected { palette::SELECTED } else { PAPER });
-    }
-    let paint = ui
-        .painter()
-        .with_clip_rect(ui.clip_rect().intersect(r.shrink(3.)));
-    let years = p.years();
-    let sub = if years.is_empty() {
-        p.id.trim_matches('@').to_string()
-    } else {
-        years
-    };
-    let mut job = egui::text::LayoutJob::simple(
-        p.name.clone(),
-        egui::FontId::proportional(14.),
-        INK,
-        r.width() - 16.,
-    );
-    job.wrap.max_rows = 1;
-    paint.galley(r.min + egui::vec2(8., 3.), paint.layout_job(job), INK);
-    paint.text(
-        r.min + egui::vec2(8., 23.),
-        egui::Align2::LEFT_TOP,
-        sub,
-        egui::FontId::proportional(11.),
-        palette::MUTED,
-    );
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, &p.name)
-    });
-    response.on_hover_text(&p.name).clicked()
-}
-
 impl eframe::App for Explorer {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         if let Some(path) = self.file.as_deref().and_then(Path::to_str) {
@@ -282,6 +416,7 @@ impl eframe::App for Explorer {
     }
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         let mut next = None;
+        let mut refocus = None;
         egui::TopBottomPanel::top("huvud")
             .frame(egui::Frame::NONE.fill(INK).inner_margin(14))
             .show(ctx, |ui| {
@@ -350,48 +485,16 @@ impl eframe::App for Explorer {
             .default_width(248.)
             .width_range(210.0..=420.0)
             .show(ctx, |ui| {
-                heading(ui, "Hitta en person");
-                let search = ui.add(
-                    egui::TextEdit::singleline(&mut self.query)
-                        .desired_width(f32::INFINITY)
-                        .margin(egui::vec2(8., 7.))
-                        .hint_text("Namn, årtal eller person-ID"),
-                );
-                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
-                    search.request_focus();
-                }
-                if search.changed() {
-                    self.hits = self.db.search(&self.query);
-                    if !self.query.trim().is_empty() {
-                        let q = self.query.trim().to_lowercase();
-                        let target = self
-                            .hits
-                            .iter()
-                            .find(|id| self.db.people[*id].name.to_lowercase() == q)
-                            .or(self.hits.first());
-                        if let Some(id) = target {
-                            self.select(id.clone());
-                        }
+                if let Some(p) = self.db.people.get(&self.chosen) {
+                    let other = self.chosen != self.selected;
+                    if ui
+                        .add_enabled(other, egui::Button::new("Fokusera"))
+                        .on_hover_text("Gör vald person till fokusperson")
+                        .clicked()
+                    {
+                        refocus = Some(p.id.clone());
                     }
-                }
-                if !self.query.trim().is_empty() {
-                    ui.small(format!("{} träffar", self.hits.len()));
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, true])
-                        .id_salt(("träffar", &self.query))
-                        .max_height(ui.available_height() * 0.43)
-                        .show_rows(ui, 42., self.hits.len(), |ui, range| {
-                            for i in range {
-                                let id = &self.hits[i];
-                                if result_row(ui, &self.db.people[id], id == &self.selected) {
-                                    next = Some(id.clone());
-                                }
-                            }
-                        });
-                }
-                ui.add_space(8.);
-                ui.separator();
-                if let Some(p) = self.db.people.get(&self.selected) {
+                    ui.separator();
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, true])
                         .id_salt(("person", &p.id))
@@ -423,7 +526,10 @@ impl eframe::App for Explorer {
                 }
             });
         if let Some(id) = next.take() {
-            self.select(id);
+            self.chosen = id;
+        }
+        if let Some(id) = refocus.take() {
+            self.change_person(id, true);
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(PAPER))
@@ -436,6 +542,7 @@ impl eframe::App for Explorer {
                     return;
                 }
                 let mut fit = false;
+                let mut find_button = egui::Rect::NOTHING;
                 egui::Frame::NONE.inner_margin(10).show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(title("Släktträd", 22.));
@@ -491,20 +598,38 @@ impl eframe::App for Explorer {
                             self.transition = None;
                             self.camera.focus();
                         }
+                        let find = ui
+                            .add(egui::Button::new("Hitta").selected(self.searching))
+                            .on_hover_text("Sök efter en person (⌘F)");
+                        if find.clicked() {
+                            self.open_search();
+                        }
+                        find_button = find.rect;
                     });
                 });
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+                    self.open_search();
+                }
+                if self.searching {
+                    self.search_panel(ctx, find_button);
+                }
                 ui.separator();
-                next = tree::show(
+                match tree::show(
                     ui,
                     &self.db,
                     &self.db.people[&self.selected],
+                    &self.chosen,
                     &self.layout,
                     fit,
                     &mut self.camera,
                     &mut self.transition,
-                );
+                ) {
+                    Some(tree::Pick::Choose(id)) => self.chosen = id,
+                    Some(tree::Pick::Focus(id)) => refocus = Some(id),
+                    None => {}
+                }
             });
-        if let Some(id) = next {
+        if let Some(id) = refocus {
             self.change_person(id, true);
             ctx.request_repaint();
         }
@@ -530,6 +655,33 @@ mod tests {
         app.select("@P2@".into());
         assert_eq!(app.back, ["@P1@"]);
         assert_eq!(app.selected, "@P2@");
+    }
+
+    #[test]
+    fn choosing_keeps_focus_and_search_steps_through_hits() {
+        let db = archive::parse("0 HEAD\n1 _HOME @A@\n0 @A@ INDI\n1 NAME Anna /And/\n1 FAMS @F@\n0 @B@ INDI\n1 NAME Bo /And/\n1 FAMC @F@\n0 @C@ INDI\n1 NAME Cia /Berg/\n0 @F@ FAM\n1 WIFE @A@\n1 CHIL @B@\n0 TRLR").unwrap();
+        let mut app = Explorer {
+            layout: layout::Layout::build(&db, "@A@"),
+            selected: "@A@".into(),
+            chosen: "@A@".into(),
+            db,
+            ..Default::default()
+        };
+        app.chosen = "@B@".into();
+        assert_eq!(app.selected, "@A@");
+        app.change_person(app.chosen.clone(), true);
+        assert_eq!((app.selected.as_str(), app.chosen.as_str()), ("@B@", "@B@"));
+        app.query = "and".into();
+        app.run_search();
+        assert_eq!(app.hits.len(), 2);
+        let first = app.selected.clone();
+        app.step_hit(true);
+        assert_ne!(app.selected, first);
+        assert_eq!(app.chosen, app.selected);
+        app.step_hit(true);
+        assert_eq!(app.selected, first);
+        app.step_hit(false);
+        assert_eq!(app.hit, 1);
     }
 
     #[test]
