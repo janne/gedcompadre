@@ -12,10 +12,13 @@ permissions:
 jobs:
   test:
     name: Rust-tester
-    runs-on: macos-15
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev
       - run: cargo +stable test --locked --all-targets
 
   build:
@@ -25,8 +28,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
-            package: Gedcompadre-macOS-arm64
           - runner: ubuntu-22.04
             package: Gedcompadre-Linux-x64
           - runner: windows-2022
@@ -61,20 +62,6 @@ jobs:
           mkdir -p dist/skills
           cp packaging/README.md dist/README.md
           cp -R skills/gedcompadre dist/skills/
-
-      - name: Paketera Mac-appen
-        if: runner.os == 'macOS'
-        run: |
-          contents=dist/Gedcompadre.app/Contents
-          mkdir -p "$contents/MacOS" "$contents/Resources"
-          install -m 755 target/release/gedcompadre "$contents/MacOS/Gedcompadre"
-          cp packaging/macos/Info.plist "$contents/"
-          cp src/icons/Gedcompadre.icns "$contents/Resources/"
-          codesign --force --sign - dist/Gedcompadre.app
-          codesign --verify --strict dist/Gedcompadre.app
-          install -m 755 target/release/ged dist/ged
-          cd dist
-          zip -qr Gedcompadre-macOS-arm64.zip Gedcompadre.app ged skills README.md
 
       - name: Paketera Linux-programmet
         if: runner.os == 'Linux'
@@ -116,13 +103,14 @@ jobs:
           merge-multiple: true
           skip-decompress: true
 
-      - name: Publicera de tre paketen
+      # Mac-paketet byggs lokalt med packaging/macos/bygg-mac.sh och laddas upp i efterhand.
+      - name: Publicera paketen för Linux och Windows
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           tag="build-$GITHUB_RUN_NUMBER"
-          packages=(dist/Gedcompadre-{macOS-arm64,Linux-x64,Windows-x64}.zip)
+          packages=(dist/Gedcompadre-{Linux-x64,Windows-x64}.zip)
           for package in "${packages[@]}"; do
             unzip -tq "$package"
           done
