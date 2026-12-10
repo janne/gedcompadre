@@ -50,7 +50,6 @@ struct Explorer {
     query: String,
     hits: Vec<String>,
     hit: usize,
-    searching: bool,
     focus_search: bool,
     /// The focus person the tree is laid out around.
     selected: String,
@@ -219,85 +218,109 @@ impl Explorer {
             self.select(id);
         }
     }
-    fn open_search(&mut self) {
-        self.searching = true;
-        self.focus_search = true;
-    }
-    fn search_panel(&mut self, ctx: &egui::Context, anchor: egui::Rect) {
+    fn search_field(&mut self, ui: &mut Ui) {
         let field = egui::Id::new("sökfält");
-        let focused = ctx.memory(|m| m.has_focus(field));
+        let focused = ui.memory(|m| m.has_focus(field));
         let mut step = None;
-        let mut close = false;
-        let mut changed = false;
-        ctx.input_mut(|i| {
+        let mut clear = false;
+        ui.input_mut(|i| {
             use egui::{Key, Modifiers};
-            close = i.consume_key(Modifiers::NONE, Key::Escape);
-            if focused {
-                if i.consume_key(Modifiers::SHIFT, Key::Enter)
-                    || i.consume_key(Modifiers::NONE, Key::ArrowUp)
-                {
-                    step = Some(false);
-                } else if i.consume_key(Modifiers::NONE, Key::Enter)
-                    || i.consume_key(Modifiers::NONE, Key::ArrowDown)
-                {
-                    step = Some(true);
-                }
+            if i.consume_key(Modifiers::COMMAND, Key::F) {
+                self.focus_search = true;
+            }
+            if !focused {
+                return;
+            }
+            if i.consume_key(Modifiers::NONE, Key::Escape) {
+                clear = true;
+            } else if i.consume_key(Modifiers::SHIFT, Key::Enter)
+                || i.consume_key(Modifiers::NONE, Key::ArrowUp)
+            {
+                step = Some(false);
+            } else if i.consume_key(Modifiers::NONE, Key::Enter)
+                || i.consume_key(Modifiers::NONE, Key::ArrowDown)
+            {
+                step = Some(true);
             }
         });
-        egui::Area::new(egui::Id::new("sökpanel"))
-            .order(egui::Order::Foreground)
-            .pivot(egui::Align2::RIGHT_TOP)
-            .fixed_pos(anchor.right_bottom() + egui::vec2(0., 8.))
-            .show(ctx, |ui| {
-                egui::Frame::NONE
-                    .fill(palette::SURFACE)
-                    .stroke(egui::Stroke::new(1_f32, palette::RULE))
-                    .corner_radius(14)
-                    .shadow(ui.visuals().popup_shadow)
-                    .inner_margin(egui::Margin::symmetric(12, 6))
-                    .show(ui, |ui| {
-                        ui.set_width(320.);
-                        ui.horizontal(|ui| {
-                            let (r, _) =
-                                ui.allocate_exact_size(egui::vec2(20., 30.), egui::Sense::hover());
-                            paint_icon(ui, r, Icon::Search, INK);
-                            let edit = ui.add(
-                                egui::TextEdit::singleline(&mut self.query)
-                                    .id(field)
-                                    .frame(false)
-                                    .desired_width(ui.available_width() - 48.)
-                                    .hint_text("Namn, årtal eller person-ID"),
-                            );
-                            if std::mem::take(&mut self.focus_search) {
-                                edit.request_focus();
-                            }
-                            changed = edit.changed();
-                            ui.separator();
-                            close |= icon_button(ui, true, Icon::Close, "Stäng sökningen");
-                        });
-                        ui.separator();
-                        ui.horizontal(|ui| {
-                            let many = self.hits.len() > 1;
-                            if icon_button(ui, many, Icon::Up, "Föregående träff") {
-                                step = Some(false);
-                            }
-                            if icon_button(ui, many, Icon::Down, "Nästa träff") {
-                                step = Some(true);
-                            }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    let counter = match self.hits.len() {
-                                        _ if self.query.trim().is_empty() => String::new(),
-                                        0 => "Inga träffar".into(),
-                                        n => format!("{} / {n} träffar", self.hit + 1),
-                                    };
-                                    ui.label(RichText::new(counter).color(palette::MUTED));
-                                },
-                            );
-                        });
+        let mut changed = false;
+        let frame = egui::Frame::NONE
+            .fill(palette::SURFACE)
+            .stroke(egui::Stroke::new(
+                1_f32,
+                if focused { palette::SAGE_EDGE } else { palette::RULE },
+            ))
+            .corner_radius(15)
+            .inner_margin(egui::Margin::symmetric(8, 1))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 4.;
+                let (r, _) = ui.allocate_exact_size(egui::vec2(18., 26.), egui::Sense::hover());
+                paint_icon(ui, r, Icon::Search, palette::MUTED);
+                let edit = ui.add(
+                    egui::TextEdit::singleline(&mut self.query)
+                        .id(field)
+                        .frame(false)
+                        .desired_width(190.)
+                        .hint_text("Sök person"),
+                );
+                if std::mem::take(&mut self.focus_search) {
+                    edit.request_focus();
+                }
+                changed = edit.changed();
+                let (r, response) =
+                    ui.allocate_exact_size(egui::vec2(18., 26.), egui::Sense::click());
+                if !self.query.is_empty() {
+                    let c = r.center();
+                    let fill = if response.hovered() { INK } else { palette::MUTED };
+                    ui.painter().circle_filled(c, 7.5, fill);
+                    let stroke = egui::Stroke::new(1.5_f32, palette::SURFACE);
+                    for d in [egui::vec2(3., 3.), egui::vec2(3., -3.)] {
+                        ui.painter().line_segment([c - d, c + d], stroke);
+                    }
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Rensa sökningen")
                     });
+                    if response.on_hover_text("Rensa sökningen").clicked() {
+                        clear = true;
+                    }
+                }
             });
+        let anchor = frame.response.rect;
+        if !self.query.trim().is_empty() {
+            egui::Area::new(egui::Id::new("sökträffar"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(anchor.left_bottom() + egui::vec2(0., 6.))
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::NONE
+                        .fill(palette::SURFACE)
+                        .stroke(egui::Stroke::new(1_f32, palette::RULE))
+                        .corner_radius(12)
+                        .shadow(ui.visuals().popup_shadow)
+                        .inner_margin(egui::Margin::symmetric(8, 2))
+                        .show(ui, |ui| {
+                            ui.set_width(anchor.width() - 16.);
+                            ui.horizontal(|ui| {
+                                let many = self.hits.len() > 1;
+                                if icon_button(ui, many, Icon::Up, "Föregående träff (↑)") {
+                                    step = Some(false);
+                                }
+                                if icon_button(ui, many, Icon::Down, "Nästa träff (↓ eller Return)") {
+                                    step = Some(true);
+                                }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let counter = match self.hits.len() {
+                                            0 => "Inga träffar".into(),
+                                            n => format!("{} / {n} träffar", self.hit + 1),
+                                        };
+                                        ui.label(RichText::new(counter).color(palette::MUTED));
+                                    },
+                                );
+                            });
+                        });
+                });
+        }
         if changed {
             self.run_search();
         }
@@ -306,8 +329,10 @@ impl Explorer {
             // Keep typing and stepping with the keyboard after clicking an arrow.
             self.focus_search = !focused;
         }
-        if close {
-            self.searching = false;
+        if clear {
+            self.query.clear();
+            self.hits.clear();
+            ui.memory_mut(|m| m.surrender_focus(field));
         }
     }
 }
@@ -316,7 +341,6 @@ enum Icon {
     Search,
     Up,
     Down,
-    Close,
 }
 fn paint_icon(ui: &Ui, r: egui::Rect, icon: Icon, color: egui::Color32) {
     let c = r.center();
@@ -334,10 +358,6 @@ fn paint_icon(ui: &Ui, r: egui::Rect, icon: Icon, color: egui::Color32) {
             p.line_segment([c + v(0., 7. * d), tip], stroke);
             p.line_segment([c + v(-5., -2. * d), tip], stroke);
             p.line_segment([c + v(5., -2. * d), tip], stroke);
-        }
-        Icon::Close => {
-            p.line_segment([c + v(-5., -5.), c + v(5., 5.)], stroke);
-            p.line_segment([c + v(-5., 5.), c + v(5., -5.)], stroke);
         }
     }
 }
@@ -542,7 +562,6 @@ impl eframe::App for Explorer {
                     return;
                 }
                 let mut fit = false;
-                let mut find_button = egui::Rect::NOTHING;
                 egui::Frame::NONE.inner_margin(10).show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(title("Släktträd", 22.));
@@ -598,21 +617,10 @@ impl eframe::App for Explorer {
                             self.transition = None;
                             self.camera.focus();
                         }
-                        let find = ui
-                            .add(egui::Button::new("Hitta").selected(self.searching))
-                            .on_hover_text("Sök efter en person (⌘F)");
-                        if find.clicked() {
-                            self.open_search();
-                        }
-                        find_button = find.rect;
+                        ui.add_space(6.);
+                        self.search_field(ui);
                     });
                 });
-                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
-                    self.open_search();
-                }
-                if self.searching {
-                    self.search_panel(ctx, find_button);
-                }
                 ui.separator();
                 match tree::show(
                     ui,
