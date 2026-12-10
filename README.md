@@ -6,8 +6,10 @@ En svensk släktutforskare för macOS, Windows och Linux. Appen läser GEDCOM-fi
 
 Klicka på **Öppna GEDCOM…** och välj din export. Om du använder Disgen behöver du först exportera släktträdet till GEDCOM.
 
-- **Zipfil med bilder och ljud** – välj zipfilen direkt. Den ska innehålla en GEDCOM-fil och de mediefiler som exporten hänvisar till.
+- **Zipfil** – öppna exempelvis `Ged.zip` direkt i appen. Det är en vanlig zipfil med exakt en `.ged`-fil i UTF-8. Bilder och ljud är valfria. Om `Släktträd.ged` hänvisar till `bilder/porträtt.jpg` lägger du mappen `bilder` bredvid GEDCOM-filen i arkivet och behåller bildens filnamn.
 - **Fristående eller uppackad GEDCOM-fil** – välj `.ged`-filen. Behåll bilder och ljud på de relativa sökvägar som anges i exporten.
+
+GEDCOM är standarden för själva släktuppgifterna. GEDCOM 7 beskriver också ett särskilt zipformat, GEDZIP (`.gdz`), där släktfilen heter `gedcom.ged` och ligger i arkivets rot. I en vanlig `.zip` som du öppnar med Gedcompadre kan släktfilen ha valfritt namn med ändelsen `.ged`. [FamilySearchs GEDCOM-specifikation](https://gedcom.io/specifications/FamilySearchGEDCOMv7.html#chapter-4-gedzip)
 
 På personkortet kan du bläddra bland JPEG- och PNG-bilder, läsa bildtexter och spela upp WAV-filer. Familjebilder visas hos båda parterna. Vid nästa start öppnas samma arkiv med den senast valda personen. Om du flyttar arkivet kan du välja det igen med **Öppna GEDCOM…**.
 
@@ -39,3 +41,5 @@ Kör `cargo build --release --locked` på önskad plattform. Resultatet blir `ta
 ## Tidslinje och källor
 
 Personkortet visar exportens livshändelser i datumordning. Vigslar, skilsmässor och andra familjehändelser visas på båda parternas tidslinjer. Även inflyttningar, utflyttningar och yrken visas när de finns registrerade. Öppna **Textnotiser** för att läsa personens och familjens anteckningar. Under **Källhänvisningar** visas källtext eller källans titel tillsammans med eventuell sidhänvisning och citat.
+
+För installation av skillen och användning med ChatGPT, se [programpaketets användarguide](packaging/README.md#använd-gedcompadre-med-chatgpt).

@@ -72,33 +72,7 @@ impl Gallery {
     pub fn from_zip(path: &Path) -> Result<(crate::archive::Archive, Self), String> {
         use std::{fs::File, io::Read};
         let fail = |e: std::io::Error| format!("Zipfilen kunde inte läsas. {e}");
-        let mut zip = zip::ZipArchive::new(File::open(path).map_err(fail)?)
-            .map_err(|e| format!("Ogiltig zipfil. {e}"))?;
-        let mut documents = zip
-            .file_names()
-            .filter(|n| !n.starts_with("__MACOSX/") && n.to_lowercase().ends_with(".ged"));
-        let name = documents
-            .next()
-            .ok_or("Zipfilen saknar en GEDCOM-fil.")?
-            .to_owned();
-        if documents.next().is_some() {
-            return Err(
-                "Zipfilen innehåller flera GEDCOM-filer. Packa upp den och välj en av dem.".into(),
-            );
-        }
-        drop(documents);
-        let mut input = String::new();
-        const MAX_GED: u64 = 512 << 20;
-        zip.by_name(&name)
-            .map_err(|e| e.to_string())?
-            .take(MAX_GED + 1)
-            .read_to_string(&mut input)
-            .map_err(|_| "GEDCOM-filen kunde inte läsas som UTF-8.")?;
-        if input.len() as u64 > MAX_GED {
-            return Err("GEDCOM-filen är för stor.".into());
-        }
-        let db = crate::archive::parse(&input)?;
-        drop(input);
+        let (mut zip, name, db) = crate::archive::open_zip(path)?;
         let root = Path::new(&name).parent().unwrap_or(Path::new(""));
         let dir = tempfile::tempdir().map_err(fail)?;
         let mut files = HashMap::new();

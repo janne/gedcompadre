@@ -1,6 +1,7 @@
 [package]
 name = "gedcompadre"
 version = "0.1.0"
+default-run = "gedcompadre"
 edition = "2024"
 build = "src/windows_resources.rs"
 
@@ -11,6 +12,9 @@ rfd = "0.15"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 tempfile = "3"
 zip = { version = "4", default-features = false, features = ["deflate"] }
+serde_json = "1"
+sha1 = "0.10"
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.31", default-features = false, features = ["x11", "wayland"] }
