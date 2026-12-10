@@ -243,6 +243,7 @@ impl Gallery {
             self.enlarged = false;
         }
         let mut export = false;
+        let mut copy = false;
         let Some(items) = self.by_person.get(id) else {
             return;
         };
@@ -366,6 +367,10 @@ impl Gallery {
                         .show(ui.ctx(), |ui| {
                             ui.horizontal(|ui| {
                                 export = ui.button("Exportera…").clicked();
+                                copy = ui
+                                    .button("Kopiera")
+                                    .on_hover_text("Kopiera bilden till urklipp")
+                                    .clicked();
                                 if ui
                                     .button("Anpassa")
                                     .on_hover_text("Visa hela bilden")
@@ -381,6 +386,15 @@ impl Gallery {
                         });
                 }
             }
+        }
+        if copy {
+            self.export_note = Some(match read_full_image(&item.path) {
+                Some(image) => {
+                    ui.ctx().copy_image(image);
+                    "Kopierad".into()
+                }
+                None => "Bilden kunde inte kopieras.".into(),
+            });
         }
         if export {
             let ext = extension(&item.path);
@@ -482,6 +496,13 @@ fn spawn_workers(ctx: &egui::Context) -> ThumbWorkers {
         });
     }
     ThumbWorkers { jobs, done }
+}
+fn read_full_image(path: &Path) -> Option<egui::ColorImage> {
+    let img = image::ImageReader::open(path).ok()?.decode().ok()?.to_rgba8();
+    Some(egui::ColorImage::from_rgba_unmultiplied(
+        [img.width() as usize, img.height() as usize],
+        img.as_raw(),
+    ))
 }
 // Crop to a square, slightly above the middle where faces usually are.
 fn load_thumbnail(path: &Path) -> Option<egui::ColorImage> {
