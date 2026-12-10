@@ -626,6 +626,14 @@ impl eframe::App for Explorer {
                     });
                 });
                 ui.separator();
+                let ctx = ui.ctx().clone();
+                self.gallery.receive_portraits(&ctx);
+                let gallery = &mut self.gallery;
+                let mut portraits = |id: &str, load: bool| {
+                    gallery
+                        .has_portrait(id)
+                        .then(|| gallery.portrait(&ctx, id, load))
+                };
                 match tree::show(
                     ui,
                     &self.db,
@@ -635,6 +643,7 @@ impl eframe::App for Explorer {
                     fit,
                     &mut self.camera,
                     &mut self.transition,
+                    &mut portraits,
                 ) {
                     Some(tree::Pick::Choose(id)) => self.chosen = id,
                     Some(tree::Pick::Focus(id)) => refocus = Some(id),

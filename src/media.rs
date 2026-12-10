@@ -3,7 +3,11 @@ use eframe::egui;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, mpsc},
 };
+
+/// Side of the square portrait thumbnails, in pixels.
+const THUMB: u32 = 128;
 
 pub struct Item {
     path: PathBuf,
@@ -13,9 +17,21 @@ struct LoadingImage {
     path: PathBuf,
     result: std::sync::mpsc::Receiver<Result<egui::TextureHandle, String>>,
 }
+enum Thumb {
+    Loading,
+    Ready(egui::TextureHandle),
+    Failed,
+}
+struct ThumbWorkers {
+    jobs: mpsc::Sender<(String, PathBuf)>,
+    done: mpsc::Receiver<(String, Option<egui::ColorImage>)>,
+}
 #[derive(Default)]
 pub struct Gallery {
     by_person: HashMap<String, Vec<Item>>,
+    portraits: HashMap<String, PathBuf>,
+    thumbs: HashMap<String, Thumb>,
+    workers: Option<ThumbWorkers>,
     temporary_files: Option<tempfile::TempDir>,
     selected: String,
     index: usize,
@@ -35,6 +51,27 @@ impl Gallery {
                 .iter()
                 .filter_map(|id| db.families.get(id))
                 .flat_map(|f| &f.media);
+            // Only the person's own pictures are portraits, a marked main picture first.
+            let own = person.media.iter().filter(|r| r.primary);
+            for reference in own.chain(person.media.iter().filter(|r| !r.primary)) {
+                if self.portraits.contains_key(&person.id) {
+                    break;
+                }
+                let name = reference.file.replace('\\', "/");
+                let relative = Path::new(&name);
+                let safe = relative.components().all(|c| {
+                    matches!(
+                        c,
+                        std::path::Component::Normal(_) | std::path::Component::CurDir
+                    )
+                });
+                if safe
+                    && matches!(extension(relative).as_str(), "jpg" | "jpeg" | "png")
+                    && let Some(path) = resolve(relative)
+                {
+                    self.portraits.insert(person.id.clone(), path);
+                }
+            }
             for reference in person.media.iter().chain(family_media) {
                 let name = reference.file.replace('\\', "/");
                 let relative = Path::new(&name);
@@ -120,6 +157,53 @@ impl Gallery {
         gallery.add_gedcom(&db, |relative| files.get(&key_for(relative)).cloned());
         gallery.temporary_files = Some(dir);
         Ok((db, gallery))
+    }
+
+    pub fn has_portrait(&self, id: &str) -> bool {
+        self.portraits.contains_key(id)
+    }
+
+    /// The person's portrait thumbnail. With `load` it is read in the background
+    /// on first request. Returns `None` until it is ready or if it cannot be read.
+    pub fn portrait(
+        &mut self,
+        ctx: &egui::Context,
+        id: &str,
+        load: bool,
+    ) -> Option<egui::TextureId> {
+        let path = self.portraits.get(id)?;
+        if let Some(thumb) = self.thumbs.get(id) {
+            return match thumb {
+                Thumb::Ready(texture) => Some(texture.id()),
+                _ => None,
+            };
+        }
+        if !load {
+            return None;
+        }
+        let workers = self.workers.get_or_insert_with(|| spawn_workers(ctx));
+        if workers.jobs.send((id.to_owned(), path.clone())).is_ok() {
+            self.thumbs.insert(id.to_owned(), Thumb::Loading);
+        }
+        None
+    }
+
+    /// Turn finished thumbnails into textures. Call once per frame.
+    pub fn receive_portraits(&mut self, ctx: &egui::Context) {
+        let Some(workers) = &self.workers else {
+            return;
+        };
+        while let Ok((id, image)) = workers.done.try_recv() {
+            let thumb = match image {
+                Some(image) => Thumb::Ready(ctx.load_texture(
+                    format!("porträtt {id}"),
+                    image,
+                    egui::TextureOptions::LINEAR,
+                )),
+                None => Thumb::Failed,
+            };
+            self.thumbs.insert(id, thumb);
+        }
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, id: &str) {
@@ -224,6 +308,41 @@ fn extension(path: &Path) -> String {
         .to_string_lossy()
         .to_ascii_lowercase()
 }
+fn spawn_workers(ctx: &egui::Context) -> ThumbWorkers {
+    let (jobs, queue) = mpsc::channel::<(String, PathBuf)>();
+    let (send, done) = mpsc::channel();
+    let queue = Arc::new(Mutex::new(queue));
+    for _ in 0..3 {
+        let queue = Arc::clone(&queue);
+        let send = send.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            loop {
+                let job = queue.lock().map(|q| q.recv());
+                let Ok(Ok((id, path))) = job else {
+                    break;
+                };
+                if send.send((id, load_thumbnail(&path))).is_err() {
+                    break;
+                }
+                ctx.request_repaint();
+            }
+        });
+    }
+    ThumbWorkers { jobs, done }
+}
+// Crop to a square, slightly above the middle where faces usually are.
+fn load_thumbnail(path: &Path) -> Option<egui::ColorImage> {
+    let img = image::ImageReader::open(path).ok()?.decode().ok()?;
+    let side = img.width().min(img.height());
+    let x = (img.width() - side) / 2;
+    let y = (img.height() - side) / 4;
+    let img = img.crop_imm(x, y, side, side).thumbnail(THUMB, THUMB).to_rgba8();
+    Some(egui::ColorImage::from_rgba_unmultiplied(
+        [img.width() as usize, img.height() as usize],
+        img.as_raw(),
+    ))
+}
 fn load_texture(ctx: &egui::Context, path: &Path) -> Result<egui::TextureHandle, String> {
     let img = image::ImageReader::open(path)
         .map_err(|_| "Bilden kunde inte öppnas.")?
@@ -271,6 +390,22 @@ fn open_audio(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn portraits_prefer_marked_own_pictures_and_are_square() {
+        let db = crate::archive::parse("0 @A@ INDI\n1 OBJE\n2 FILE ljud.wav\n1 OBJE\n2 FILE forsta.jpg\n1 OBJE\n2 FILE bast.png\n2 _PRIM Y\n1 FAMS @F@\n0 @B@ INDI\n1 FAMS @F@\n0 @C@ INDI\n1 OBJE\n2 FILE ../utanfor.jpg\n0 @F@ FAM\n1 HUSB @A@\n1 WIFE @B@\n1 OBJE\n2 FILE brollop.jpg").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let wide = dir.path().join("bast.png");
+        image::RgbImage::new(300, 200).save(&wide).unwrap();
+        let mut gallery = Gallery::default();
+        gallery.add_gedcom(&db, |relative| Some(dir.path().join(relative)));
+        assert_eq!(gallery.portraits["@A@"], wide);
+        // Family pictures and paths outside the archive are never portraits.
+        assert!(!gallery.has_portrait("@B@"));
+        assert!(!gallery.has_portrait("@C@"));
+        let thumb = load_thumbnail(&wide).unwrap();
+        assert_eq!(thumb.size, [THUMB as usize, THUMB as usize]);
+    }
+
     #[test]
     fn opens_zipped_family_events_sources_and_media() {
         use std::{fs::File, io::Write};

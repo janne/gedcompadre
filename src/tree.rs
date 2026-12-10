@@ -51,6 +51,15 @@ impl Camera {
     }
 }
 
+/// Looks up a portrait: `None` without one, `Some(None)` while it loads or
+/// when `load` is false and the picture has not been loaded yet.
+pub type Portraits<'a> = dyn FnMut(&str, bool) -> Option<Option<egui::TextureId>> + 'a;
+
+const PHOTO: f32 = 56.;
+const PHOTO_MARGIN: f32 = 10.;
+// Below this zoom the pictures are too small to recognise, so none are loaded.
+const PHOTO_SCALE: f32 = 0.3;
+
 /// What a click in the tree asks for.
 pub enum Pick {
     /// A single click chooses the person shown in the side panel.
@@ -115,6 +124,7 @@ pub fn show(
     fit: bool,
     camera: &mut Camera,
     transition: &mut Option<Transition>,
+    portraits: &mut Portraits,
 ) -> Option<Pick> {
     let (area, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let focus = layout.positions[&p.id];
@@ -164,6 +174,7 @@ pub fn show(
                 &motion.old_layout,
                 old,
                 false,
+                portraits,
             );
             ui.ctx().request_repaint();
         } else {
@@ -173,7 +184,9 @@ pub fn show(
     }
     let mut painter = painter;
     painter.multiply_opacity(opacity);
-    paint_tree(&painter, &response, db, p, chosen, layout, *camera, true)
+    paint_tree(
+        &painter, &response, db, p, chosen, layout, *camera, true, portraits,
+    )
 }
 
 fn paint_tree(
@@ -185,6 +198,7 @@ fn paint_tree(
     layout: &Layout,
     camera: Camera,
     interactive: bool,
+    portraits: &mut Portraits,
 ) -> Option<Pick> {
     let area = response.rect;
     let focus = layout.positions[&p.id];
@@ -339,7 +353,35 @@ fn paint_tree(
         );
         let fg = if focused { palette::SURFACE } else { INK };
         let s = camera.scale;
+        // Text placement depends only on whether a portrait exists, so it
+        // stays put while the picture loads.
+        let mut left = 10.;
+        if let Some(picture) = portraits(id, s >= PHOTO_SCALE) {
+            left = PHOTO_MARGIN + PHOTO + 10.;
+            let photo = Rect::from_min_size(
+                rect.min + vec2(PHOTO_MARGIN, (CARD.y - PHOTO) * 0.5) * s,
+                vec2(PHOTO, PHOTO) * s,
+            );
+            let corner = 4. * s;
+            match picture {
+                Some(texture) => {
+                    painter.add(
+                        egui::epaint::RectShape::filled(photo, corner, Color32::WHITE)
+                            .with_texture(
+                                texture,
+                                Rect::from_min_max(Pos2::ZERO, egui::pos2(1., 1.)),
+                            ),
+                    );
+                }
+                None => {
+                    painter.rect_filled(photo, corner, Color32::from_black_alpha(16));
+                }
+            }
+        }
         let clipped = painter.with_clip_rect(painter.clip_rect().intersect(rect.shrink(5. * s)));
+        let card_text = |text: &str, size, y, align, rows, color| {
+            card_text(&clipped, rect, s, left, text, size, y, align, rows, color)
+        };
         let relation = if focused {
             "Fokusperson"
         } else {
@@ -354,9 +396,6 @@ fn paint_tree(
             palette::MUTED
         };
         card_text(
-            &clipped,
-            rect,
-            s,
             relation,
             10.,
             7.,
@@ -365,9 +404,6 @@ fn paint_tree(
             relation_color,
         );
         card_text(
-            &clipped,
-            rect,
-            s,
             &person.name,
             14.,
             21.,
@@ -376,9 +412,6 @@ fn paint_tree(
             fg,
         );
         card_text(
-            &clipped,
-            rect,
-            s,
             &person.lifespan(),
             11.,
             CARD.y - 6.,
@@ -411,6 +444,7 @@ fn card_text(
     painter: &egui::Painter,
     rect: Rect,
     zoom: f32,
+    left: f32,
     text: &str,
     font_size: f32,
     y: f32,
@@ -423,14 +457,14 @@ fn card_text(
         text.to_owned(),
         FontId::proportional(font_size * RESOLUTION),
         color,
-        (CARD.x - 20.) * RESOLUTION,
+        (CARD.x - left - 10.) * RESOLUTION,
     );
     job.wrap.max_rows = rows;
     let galley = painter.layout_job(job);
     let offset = align.anchor_size(Pos2::ZERO, galley.size()).min;
     let mut shape = egui::Shape::galley(offset, galley, color);
     shape.transform(egui::emath::TSTransform::new(
-        rect.min.to_vec2() + vec2(10., y) * zoom,
+        rect.min.to_vec2() + vec2(left, y) * zoom,
         zoom / RESOLUTION,
     ));
     painter.add(shape);
