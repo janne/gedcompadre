@@ -38,6 +38,8 @@ pub struct Gallery {
     preview: Option<Result<egui::TextureHandle, String>>,
     enlarged: bool,
     loading: Option<LoadingImage>,
+    /// Pixel sizes read from the file headers, to reserve space while loading.
+    sizes: HashMap<PathBuf, Option<egui::Vec2>>,
 }
 impl Gallery {
     pub fn add_gedcom(
@@ -270,12 +272,35 @@ impl Gallery {
                     });
                 }
             }
+            let max_size = egui::vec2(ui.available_width(), 205.);
             if self.preview.is_none() {
-                ui.spinner();
+                // Reserve the space the picture will take so the panel does not jump.
+                let original = self
+                    .sizes
+                    .entry(item.path.clone())
+                    .or_insert_with(|| {
+                        image::image_dimensions(&item.path)
+                            .ok()
+                            .map(|(w, h)| egui::vec2(w as f32, h as f32))
+                    })
+                    .unwrap_or(egui::vec2(4., 3.));
+                let size = egui::Image::new(egui::load::SizedTexture::new(
+                    egui::TextureId::default(),
+                    original,
+                ))
+                .max_size(max_size)
+                .calc_size(ui.available_size(), Some(original));
+                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                ui.painter()
+                    .rect_filled(rect, 4., egui::Color32::from_black_alpha(10));
+                ui.put(
+                    egui::Rect::from_center_size(rect.center(), egui::vec2(24., 24.)),
+                    egui::Spinner::new(),
+                );
             }
             if let Some(Ok(texture)) = &self.preview {
                 let image = egui::Image::new(texture)
-                    .max_size(egui::vec2(ui.available_width(), 205.))
+                    .max_size(max_size)
                     .sense(egui::Sense::click());
                 if ui.add(image).on_hover_text("Visa större bild").clicked() {
                     self.enlarged = true;
