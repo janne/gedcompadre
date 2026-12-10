@@ -228,12 +228,16 @@ impl Explorer {
             if i.consume_key(Modifiers::COMMAND, Key::F) {
                 self.focus_search = true;
             }
+            // Escape closes the search even after a click in the tree took the focus.
+            if (focused || !self.query.is_empty()) && i.consume_key(Modifiers::NONE, Key::Escape)
+            {
+                clear = true;
+                return;
+            }
             if !focused {
                 return;
             }
-            if i.consume_key(Modifiers::NONE, Key::Escape) {
-                clear = true;
-            } else if i.consume_key(Modifiers::SHIFT, Key::Enter)
+            if i.consume_key(Modifiers::SHIFT, Key::Enter)
                 || i.consume_key(Modifiers::NONE, Key::ArrowUp)
             {
                 step = Some(false);
