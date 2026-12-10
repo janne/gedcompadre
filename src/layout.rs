@@ -133,7 +133,22 @@ impl Layout {
                             families.push((fid, ancestors));
                         }
                         let f = &db.families[fid];
-                        let members = if ancestors { &f.adults } else { &f.children };
+                        let mut members: Vec<&String> = if ancestors {
+                            f.adults.iter().collect()
+                        } else {
+                            f.children.iter().collect()
+                        };
+                        if ancestors {
+                            // Fathers to the left and mothers to the right,
+                            // whatever order the file lists them in.
+                            members.sort_by_key(|id| {
+                                match db.people.get(*id).and_then(|p| p.sex) {
+                                    Some('M') => 0,
+                                    Some('F') => 2,
+                                    _ => 1,
+                                }
+                            });
+                        }
                         for id in members {
                             if !db.people.contains_key(id) || !seen.insert(id.as_str()) {
                                 continue;
@@ -494,6 +509,12 @@ mod tests {
                 );
             }
         }
+    }
+    #[test]
+    fn fathers_stand_left_of_mothers_whatever_the_file_order() {
+        let db = crate::archive::parse("0 @C@ INDI\n1 FAMC @F@\n0 @M@ INDI\n1 SEX F\n1 FAMS @F@\n0 @P@ INDI\n1 SEX M\n1 FAMS @F@\n0 @F@ FAM\n1 WIFE @M@\n1 HUSB @P@\n1 CHIL @C@").unwrap();
+        let layout = Layout::build(&db, "@C@");
+        assert!(layout.positions["@P@"].x < layout.positions["@M@"].x);
     }
     #[test]
     fn siblings_share_one_rail_with_vertical_drops() {
