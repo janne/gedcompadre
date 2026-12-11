@@ -511,7 +511,8 @@ impl eframe::App for Explorer {
                     }),
             )
             .default_width(248.)
-            .width_range(210.0..=420.0)
+            // Får bli upp till halva fönstret, så att långa notiser blir läsbara.
+            .width_range(210.0..=(ctx.screen_rect().width() / 2.).max(420.))
             .show(ctx, |ui| {
                 if let Some(p) = self.db.people.get(&self.chosen) {
                     egui::ScrollArea::vertical()
