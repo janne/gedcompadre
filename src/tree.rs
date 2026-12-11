@@ -17,8 +17,9 @@ pub struct Camera {
 
 impl Default for Camera {
     fn default() -> Self {
+        // Start as if the focus person had just been focused.
         Self {
-            scale: 0.78,
+            scale: FOCUS_SCALE,
             pan: Vec2::ZERO,
         }
     }
@@ -541,6 +542,14 @@ mod tests {
         camera.focus();
         assert_eq!(camera.pan, Vec2::ZERO);
         assert!(camera.scale >= 0.65);
+    }
+    #[test]
+    fn starts_framed_like_the_focus_button() {
+        let mut framed = Camera::default();
+        framed.zoom(0.5, vec2(40., 0.));
+        framed.frame();
+        let start = Camera::default();
+        assert_eq!((start.pan, start.scale), (framed.pan, framed.scale));
     }
     #[test]
     fn zoom_preserves_anchor_and_center_preserves_scale() {
