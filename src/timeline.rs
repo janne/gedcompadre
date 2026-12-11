@@ -127,6 +127,20 @@ fn entry_ui(ui: &mut egui::Ui, e: &Entry) {
         });
     }
 }
+/// A header that is cut with "…" to fit the panel. Collapsing headers never
+/// wrap, so a long one would make the side panel wider than it was dragged.
+fn one_line(ui: &egui::Ui, text: &str) -> egui::WidgetText {
+    let width = ui.available_width() - ui.spacing().indent - ui.spacing().button_padding.x;
+    egui::WidgetText::from(text)
+        .into_galley_impl(
+            ui.ctx(),
+            ui.style(),
+            egui::text::TextWrapping::truncate_at_width(width.max(40.)),
+            egui::TextStyle::Button.into(),
+            egui::Align::Center,
+        )
+        .into()
+}
 impl Timeline {
     pub fn show(&mut self, ui: &mut egui::Ui, db: &Archive, p: &Person) {
         if self.person != p.id {
@@ -160,13 +174,8 @@ impl Timeline {
                             .find(|s| !s.is_empty())
                             .map(|s| s.lines().next().unwrap_or(""))
                             .unwrap_or("");
-                        let mut label: String = preview.chars().take(46).collect();
-                        if preview.chars().count() > 46 {
-                            label.push('…');
-                        }
-                        if label.is_empty() {
-                            label = n.title.clone();
-                        }
+                        let label = if preview.is_empty() { &n.title } else { preview };
+                        let label = one_line(ui, label);
                         ui.push_id(i, |ui| {
                             ui.collapsing(label, |ui| {
                                 ui.small(&n.title);

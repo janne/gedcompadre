@@ -55,6 +55,8 @@ struct Explorer {
     selected: String,
     /// The person shown in the side panel and framed in the tree.
     chosen: String,
+    /// The person the side panel showed last, to scroll it to the top on a change.
+    card_shown: String,
     layout: layout::Layout,
     side_depth: usize,
     gallery: media::Gallery,
@@ -252,6 +254,11 @@ impl Explorer {
             }
         });
         let mut changed = false;
+        // Hela fältet flyttar till nästa rad i verktygsraden om det inte får plats.
+        const WIDTH: f32 = 252.;
+        if ui.available_width() < WIDTH {
+            ui.end_row();
+        }
         let frame = egui::Frame::NONE
             .fill(palette::SURFACE)
             .stroke(egui::Stroke::new(
@@ -260,7 +267,7 @@ impl Explorer {
             ))
             .corner_radius(15)
             .inner_margin(egui::Margin::symmetric(8, 1))
-            .show(ui, |ui| {
+            .show(ui, |ui| ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.;
                 let (r, _) = ui.allocate_exact_size(egui::vec2(18., 26.), egui::Sense::hover());
                 paint_icon(ui, r, Icon::Search, palette::MUTED);
@@ -292,7 +299,7 @@ impl Explorer {
                         clear = true;
                     }
                 }
-            });
+            }));
         let anchor = frame.response.rect;
         if !self.query.trim().is_empty() {
             egui::Area::new(egui::Id::new("sökträffar"))
@@ -511,13 +518,21 @@ impl eframe::App for Explorer {
                     }),
             )
             .default_width(248.)
-            .width_range(210.0..=420.0)
+            // Får bli upp till halva fönstret, så att långa notiser blir läsbara.
+            .width_range(210.0..=(ctx.screen_rect().width() / 2.).max(420.))
             .show(ctx, |ui| {
                 if let Some(p) = self.db.people.get(&self.chosen) {
-                    egui::ScrollArea::vertical()
+                    // Scrolling sideways when something is wider than the panel
+                    // keeps the panel at the width it was dragged to.
+                    let mut scroll = egui::ScrollArea::both()
                         .auto_shrink([false, true])
-                        .id_salt(("person", &p.id))
-                        .show(ui, |ui| {
+                        .id_salt("person");
+                    // Every new person starts at the top of the card.
+                    if self.card_shown != p.id {
+                        self.card_shown.clone_from(&p.id);
+                        scroll = scroll.scroll_offset(egui::Vec2::ZERO);
+                    }
+                    scroll.show(ui, |ui| {
                             ui.add_space(12.);
                             ui.small(format!("Personkort  ·  {}", p.id.trim_matches('@')));
                             ui.label(title(&p.name, 25.));
