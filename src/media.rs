@@ -8,6 +8,8 @@ use std::{
 
 /// Side of the square portrait thumbnails, in pixels.
 const THUMB: u32 = 128;
+/// How many full pictures to keep for quick browsing.
+const RECENT: usize = 16;
 
 pub struct Item {
     path: PathBuf,
@@ -52,6 +54,8 @@ pub struct Gallery {
     selected: String,
     index: usize,
     preview: Option<Result<egui::TextureHandle, String>>,
+    /// Recently shown pictures, oldest first, so going back is instant.
+    recent: Vec<(PathBuf, egui::TextureHandle)>,
     enlarged: bool,
     view: ImageView,
     export_note: Option<String>,
@@ -274,6 +278,13 @@ impl Gallery {
                 self.preview = Some(Err(e.to_string()));
             }
         } else {
+            if self.preview.is_none()
+                && let Some(i) = self.recent.iter().position(|(p, _)| *p == item.path)
+            {
+                let entry = self.recent.remove(i);
+                self.preview = Some(Ok(entry.1.clone()));
+                self.recent.push(entry);
+            }
             if self.preview.is_none() {
                 if let Some(job) = &self.loading {
                     use std::sync::mpsc::TryRecvError;
@@ -285,6 +296,13 @@ impl Gallery {
                         }
                     };
                     if let Some(result) = result {
+                        // Keep a picture that finished after the user moved on.
+                        if let Ok(texture) = &result {
+                            if self.recent.len() >= RECENT {
+                                drop(self.recent.remove(0));
+                            }
+                            self.recent.push((job.path.clone(), texture.clone()));
+                        }
                         if job.path == item.path {
                             self.preview = Some(result);
                         }
@@ -519,12 +537,15 @@ fn load_thumbnail(path: &Path) -> Option<egui::ColorImage> {
 fn load_texture(ctx: &egui::Context, path: &Path) -> Result<egui::TextureHandle, String> {
     // Large enough to stay sharp when zoomed in the picture viewer.
     let side = ctx.input(|i| i.max_texture_side).min(4096) as u32;
-    let img = image::ImageReader::open(path)
+    let mut img = image::ImageReader::open(path)
         .map_err(|_| "Bilden kunde inte öppnas.")?
         .decode()
-        .map_err(|_| "Bilden kunde inte läsas.")?
-        .thumbnail(side, side)
-        .to_rgba8();
+        .map_err(|_| "Bilden kunde inte läsas.")?;
+    // Only shrink: thumbnail() also enlarges, which is slow and gains nothing.
+    if img.width() > side || img.height() > side {
+        img = img.thumbnail(side, side);
+    }
+    let img = img.to_rgba8();
     let data = egui::ColorImage::from_rgba_unmultiplied(
         [img.width() as usize, img.height() as usize],
         img.as_raw(),
@@ -633,7 +654,8 @@ mod tests {
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].caption, "Testportratt");
         let texture = load_texture(&egui::Context::default(), &items[0].path).unwrap();
-        assert!(texture.size().iter().all(|&dimension| dimension > 0));
+        // Small pictures keep their size instead of being enlarged.
+        assert_eq!(texture.size(), [1, 1]);
         let partner_items = &gallery.by_person["@B@"];
         assert_eq!(partner_items.len(), 1);
         assert_eq!(partner_items[0].path, items[1].path);
