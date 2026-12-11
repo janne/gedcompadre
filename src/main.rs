@@ -149,9 +149,6 @@ impl Explorer {
             }
         }
     }
-    fn select(&mut self, id: String) {
-        self.change_person(id, false);
-    }
     /// Make `id` the focus person and centre its card. With `frame` the
     /// card is also zoomed to a comfortable reading size, even if it already
     /// was the focus.
@@ -677,7 +674,7 @@ mod tests {
             db,
             ..Default::default()
         };
-        app.select("@P2@".into());
+        app.change_person("@P2@".into(), false);
         assert_eq!(app.back, ["@P1@"]);
         assert_eq!(app.selected, "@P2@");
     }
@@ -741,7 +738,7 @@ mod tests {
         std::fs::copy(&path, &other).unwrap();
         let mut storage = Storage::default();
         let mut app = Explorer::new(Some(path.clone()), None);
-        app.select("@B@".into());
+        app.change_person("@B@".into(), false);
         eframe::App::save(&mut app, &mut storage);
         let reopened = Explorer::new(None, Some(&storage));
         assert_eq!(reopened.selected, "@B@");
@@ -788,7 +785,7 @@ mod tests {
             reopened.layout.positions["@C@"]
         );
         assert_eq!(reopened.db.search("Bo Exempel"), ["@C@"]);
-        reopened.select("@C@".into());
+        reopened.change_person("@C@".into(), false);
         assert_eq!(reopened.selected, "@C@");
         assert_eq!(reopened.back, ["@P@"]);
     }
