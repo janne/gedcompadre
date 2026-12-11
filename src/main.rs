@@ -227,13 +227,14 @@ impl Explorer {
         }
         let mut picked = None;
         ui.add_space(2.);
+        // The list's height counts the row spacing too, so rows sit edge to edge.
+        ui.spacing_mut().item_spacing.y = 0.;
         let output = egui::ScrollArea::vertical()
             .id_salt("sökträfflista")
             .max_height(view)
             .auto_shrink([false, true])
             .vertical_scroll_offset(self.list_offset)
             .show_rows(ui, ROW, self.hits.len(), |ui, rows| {
-                ui.spacing_mut().item_spacing.y = 0.;
                 for i in rows {
                     let p = &self.db.people[&self.hits[i]];
                     let (rect, response) = ui.allocate_exact_size(
