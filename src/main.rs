@@ -252,6 +252,11 @@ impl Explorer {
             }
         });
         let mut changed = false;
+        // Hela fältet flyttar till nästa rad i verktygsraden om det inte får plats.
+        const WIDTH: f32 = 252.;
+        if ui.available_width() < WIDTH {
+            ui.end_row();
+        }
         let frame = egui::Frame::NONE
             .fill(palette::SURFACE)
             .stroke(egui::Stroke::new(
@@ -260,7 +265,7 @@ impl Explorer {
             ))
             .corner_radius(15)
             .inner_margin(egui::Margin::symmetric(8, 1))
-            .show(ui, |ui| {
+            .show(ui, |ui| ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.;
                 let (r, _) = ui.allocate_exact_size(egui::vec2(18., 26.), egui::Sense::hover());
                 paint_icon(ui, r, Icon::Search, palette::MUTED);
@@ -292,7 +297,7 @@ impl Explorer {
                         clear = true;
                     }
                 }
-            });
+            }));
         let anchor = frame.response.rect;
         if !self.query.trim().is_empty() {
             egui::Area::new(egui::Id::new("sökträffar"))
