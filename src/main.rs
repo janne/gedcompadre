@@ -532,7 +532,9 @@ impl eframe::App for Explorer {
             .width_range(210.0..=(ctx.screen_rect().width() / 2.).max(420.))
             .show(ctx, |ui| {
                 if let Some(p) = self.db.people.get(&self.chosen) {
-                    egui::ScrollArea::vertical()
+                    // Scrolling sideways when something is wider than the panel
+                    // keeps the panel at the width it was dragged to.
+                    egui::ScrollArea::both()
                         .auto_shrink([false, true])
                         .id_salt(("person", &p.id))
                         .show(ui, |ui| {
