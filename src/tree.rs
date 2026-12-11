@@ -38,6 +38,11 @@ impl Camera {
         self.center();
         self.scale = FOCUS_SCALE;
     }
+    /// Whether the view already is as `frame` leaves it, allowing for a
+    /// pixel of panning and a percent of zoom.
+    pub fn is_framed(&self) -> bool {
+        self.pan.length() < 1. && (self.scale / FOCUS_SCALE - 1.).abs() < 0.01
+    }
     fn fit(&mut self, area: Rect, bounds: Rect, focus: Vec2) {
         let available = area.size() * 0.94;
         self.scale = (available.x / bounds.width())
@@ -192,6 +197,8 @@ pub fn show(
         } else {
             *camera = motion.target;
             *transition = None;
+            // Let the toolbar update to the final view.
+            ui.ctx().request_repaint();
         }
     }
     let mut painter = painter;
@@ -550,6 +557,15 @@ mod tests {
         framed.frame();
         let start = Camera::default();
         assert_eq!((start.pan, start.scale), (framed.pan, framed.scale));
+        assert!(start.is_framed());
+        let mut moved = start;
+        moved.pan.x += 0.5;
+        assert!(moved.is_framed());
+        moved.pan.x += 2.;
+        assert!(!moved.is_framed());
+        let mut zoomed = start;
+        zoomed.zoom(1.25, Vec2::ZERO);
+        assert!(!zoomed.is_framed());
     }
     #[test]
     fn zoom_preserves_anchor_and_center_preserves_scale() {

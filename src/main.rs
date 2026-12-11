@@ -611,11 +611,15 @@ impl eframe::App for Explorer {
                         if ui.button("Anpassa zoom").clicked() {
                             fit = true;
                         }
+                        let framed = self.chosen == self.selected
+                            && self.transition.is_none()
+                            && self.camera.is_framed();
                         if ui
-                            .button("Fokusera")
+                            .add_enabled(!framed, egui::Button::new("Fokusera"))
                             .on_hover_text(
                                 "Gör vald person till fokusperson och centrera kortet",
                             )
+                            .on_disabled_hover_text("Kortet är redan fokuserat")
                             .clicked()
                         {
                             refocus = Some(self.chosen.clone());
