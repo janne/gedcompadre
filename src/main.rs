@@ -220,19 +220,18 @@ impl Explorer {
         let Some(id) = self.hits.get(self.hit).cloned() else {
             return;
         };
-        // A hit in the tree is chosen and framed without becoming the focus,
-        // so its relation to the focus person stays visible.
-        let (Some(at), Some(focus)) = (
+        // A hit is chosen without becoming the focus, so its relation to the
+        // focus person stays visible. A hit in the tree is also framed; one
+        // outside it is only shown in the side panel until Fokusera.
+        if let (Some(at), Some(focus)) = (
             self.layout.positions.get(&id),
             self.layout.positions.get(&self.selected),
-        ) else {
-            self.change_person(id, true);
-            return;
-        };
-        let mut target = self.camera;
-        target.frame_at(*at - *focus);
+        ) {
+            let mut target = self.camera;
+            target.frame_at(*at - *focus);
+            self.transition = Some(tree::Transition::camera(self.camera, target));
+        }
         self.chosen = id;
-        self.transition = Some(tree::Transition::camera(self.camera, target));
     }
     fn search_field(&mut self, ui: &mut Ui) {
         let field = egui::Id::new("sökfält");
@@ -343,6 +342,17 @@ impl Explorer {
                                     },
                                 );
                             });
+                            let outside = self.hits.get(self.hit).is_some_and(|id| {
+                                !self.layout.positions.contains_key(id)
+                            });
+                            if outside {
+                                ui.label(
+                                    RichText::new("Utanför trädet – Fokusera visar personen")
+                                        .small()
+                                        .color(palette::MUTED),
+                                );
+                                ui.add_space(4.);
+                            }
                         });
                 });
         }
@@ -746,12 +756,12 @@ mod tests {
         framed.frame_at(offset);
         assert_eq!((end.scale, end.pan()), (framed.scale, framed.pan()));
         assert!(!end.is_framed());
-        // A hit outside the tree becomes the focus, framed like after Fokusera.
+        // A hit outside the tree is chosen too, and the tree stays as it was.
+        app.transition = None;
         app.query = "cia".into();
         app.run_search();
-        assert_eq!((app.selected.as_str(), app.chosen.as_str()), ("@C@", "@C@"));
-        let end = app.transition.as_ref().map_or(app.camera, |m| m.target());
-        assert!(end.is_framed());
+        assert_eq!((app.selected.as_str(), app.chosen.as_str()), ("@B@", "@C@"));
+        assert!(app.transition.is_none());
     }
 
     #[test]
