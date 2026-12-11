@@ -152,23 +152,29 @@ impl Explorer {
     fn select(&mut self, id: String) {
         self.change_person(id, false);
     }
-    fn change_person(&mut self, id: String, follow: bool) {
+    /// Make `id` the focus person and centre its card. With `frame` the
+    /// card is also zoomed to a comfortable reading size, even if it already
+    /// was the focus.
+    fn change_person(&mut self, id: String, frame: bool) {
         if self.selected != id {
             self.back.push(self.selected.clone());
             self.forward.clear();
-            self.navigate(id, follow);
+            self.navigate(id, frame);
         } else {
             self.chosen = id;
-            if !follow {
-                self.transition = None;
-                self.camera.focus();
+            let mut target = self.camera;
+            if frame {
+                target.frame();
+            } else {
+                target.focus();
             }
+            self.transition = Some(tree::Transition::camera(self.camera, target));
         }
     }
-    fn navigate(&mut self, id: String, follow: bool) {
+    fn navigate(&mut self, id: String, frame: bool) {
         let mut target = self.camera;
-        if follow && let Some(pos) = self.layout.positions.get(&id) {
-            target.follow_card(pos.x);
+        if frame {
+            target.frame();
         } else {
             target.focus();
         }
@@ -510,10 +516,9 @@ impl eframe::App for Explorer {
             .width_range(210.0..=420.0)
             .show(ctx, |ui| {
                 if let Some(p) = self.db.people.get(&self.chosen) {
-                    let other = self.chosen != self.selected;
                     if ui
-                        .add_enabled(other, egui::Button::new("Fokusera"))
-                        .on_hover_text("Gör vald person till fokusperson")
+                        .button("Fokusera")
+                        .on_hover_text("Gör vald person till fokusperson och centrera kortet")
                         .clicked()
                     {
                         refocus = Some(p.id.clone());
@@ -692,6 +697,12 @@ mod tests {
         assert_eq!(app.selected, "@A@");
         app.change_person(app.chosen.clone(), true);
         assert_eq!((app.selected.as_str(), app.chosen.as_str()), ("@B@", "@B@"));
+        // Focusing the same card again recentres it without new history.
+        app.transition = None;
+        app.camera.zoom(2., egui::vec2(300., 0.));
+        app.change_person("@B@".into(), true);
+        assert_eq!(app.back, ["@A@"]);
+        assert!(app.transition.is_some());
         app.query = "and".into();
         app.run_search();
         assert_eq!(app.hits.len(), 2);

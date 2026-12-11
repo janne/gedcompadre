@@ -7,6 +7,8 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, vec2,
 };
 
+const FOCUS_SCALE: f32 = 1.;
+
 #[derive(Clone, Copy)]
 pub struct Camera {
     pub scale: f32,
@@ -30,12 +32,10 @@ impl Camera {
         self.center();
         self.scale = self.scale.max(0.65);
     }
-    pub fn follow_card(&mut self, offset_x: f32) {
-        self.pan.x += offset_x * self.scale;
-        self.pan.y = 0.;
-        if self.scale < 0.24 {
-            self.scale = 0.65;
-        }
+    /// Centre the focus card at a zoom where names and portraits are easy to read.
+    pub fn frame(&mut self) {
+        self.center();
+        self.scale = FOCUS_SCALE;
     }
     fn fit(&mut self, area: Rect, bounds: Rect, focus: Vec2) {
         let available = area.size() * 0.94;
@@ -69,8 +69,8 @@ pub enum Pick {
 }
 
 pub struct Transition {
-    old_layout: Layout,
-    old_id: String,
+    /// The previous tree that fades out, or `None` when only the camera moves.
+    old: Option<(Layout, String)>,
     from: Camera,
     target: Camera,
     anchor: Vec2,
@@ -91,11 +91,20 @@ impl Transition {
             .copied()
             .unwrap_or(Vec2::ZERO);
         Self {
-            old_layout,
-            old_id,
+            old: Some((old_layout, old_id)),
             from,
             target,
             anchor,
+            start: None,
+        }
+    }
+    /// Move the camera within the same tree.
+    pub fn camera(from: Camera, target: Camera) -> Self {
+        Self {
+            old: None,
+            from,
+            target,
+            anchor: Vec2::ZERO,
             start: None,
         }
     }
@@ -162,20 +171,22 @@ pub fn show(
             let t = elapsed as f32;
             let (old, current) = motion.sample(t);
             *camera = current;
-            opacity = t * t * (3. - 2. * t);
-            let mut outgoing = painter.clone();
-            outgoing.multiply_opacity(1. - opacity);
-            paint_tree(
-                &outgoing,
-                &response,
-                db,
-                &db.people[&motion.old_id],
-                "",
-                &motion.old_layout,
-                old,
-                false,
-                portraits,
-            );
+            if let Some((old_layout, old_id)) = &motion.old {
+                opacity = t * t * (3. - 2. * t);
+                let mut outgoing = painter.clone();
+                outgoing.multiply_opacity(1. - opacity);
+                paint_tree(
+                    &outgoing,
+                    &response,
+                    db,
+                    &db.people[old_id],
+                    "",
+                    old_layout,
+                    old,
+                    false,
+                    portraits,
+                );
+            }
             ui.ctx().request_repaint();
         } else {
             *camera = motion.target;
@@ -483,15 +494,15 @@ mod tests {
             pan: vec2(12., 28.),
         };
         let mut target = from;
-        target.follow_card(delta.x);
+        target.frame();
         let motion = Transition::new(layout, "parent".into(), "child", from, target);
         for t in [0., 0.25, 0.5, 0.75, 1.] {
             let (old, new) = motion.sample(t);
             assert!((old.pan + delta * old.scale - new.pan).length() < 0.001);
-            assert!((new.pan.x - target.pan.x).abs() < 0.001);
         }
         assert!((motion.sample(0.).0.pan - from.pan).length() < 0.001);
-        assert_eq!(motion.sample(1.).1.pan, target.pan);
+        let end = motion.sample(1.).1;
+        assert_eq!((end.pan, end.scale), (Vec2::ZERO, FOCUS_SCALE));
     }
     #[test]
     fn includes_all_generations_and_excludes_disconnected_people() {
