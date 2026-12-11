@@ -114,6 +114,11 @@ impl Transition {
             start: None,
         }
     }
+    /// Where the camera ends up.
+    #[cfg(test)]
+    pub fn target(&self) -> Camera {
+        self.target
+    }
     fn sample(&self, t: f32) -> (Camera, Camera) {
         let t = t.clamp(0., 1.);
         let ease = t * t * (3. - 2. * t);

@@ -221,7 +221,8 @@ impl Explorer {
     }
     fn show_hit(&mut self) {
         if let Some(id) = self.hits.get(self.hit).cloned() {
-            self.select(id);
+            // Show the hit the same way as the Fokusera button.
+            self.change_person(id, true);
         }
     }
     fn search_field(&mut self, ui: &mut Ui) {
@@ -712,6 +713,12 @@ mod tests {
         assert_eq!(app.selected, first);
         app.step_hit(false);
         assert_eq!(app.hit, 1);
+        // A hit ends up framed like after Fokusera.
+        let mut end = app.camera;
+        if let Some(motion) = &app.transition {
+            end = motion.target();
+        }
+        assert!(end.is_framed());
     }
 
     #[test]
