@@ -629,6 +629,9 @@ impl eframe::App for Explorer {
                 ui.separator();
                 let ctx = ui.ctx().clone();
                 self.gallery.receive_portraits(&ctx);
+                // The search field and the picture viewer have their own use for the keys.
+                let keys = !self.gallery.is_viewing()
+                    && !ctx.memory(|m| m.has_focus(egui::Id::new("sökfält")));
                 let gallery = &mut self.gallery;
                 let mut portraits = |id: &str, load: bool| {
                     gallery
@@ -645,6 +648,7 @@ impl eframe::App for Explorer {
                     &mut self.camera,
                     &mut self.transition,
                     &mut portraits,
+                    keys,
                 ) {
                     Some(tree::Pick::Choose(id)) => self.chosen = id,
                     Some(tree::Pick::Focus(id)) => refocus = Some(id),

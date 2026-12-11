@@ -28,6 +28,15 @@ pub struct Layout {
     connectors: HashMap<String, Connector>,
 }
 
+/// A step with the arrow keys between cards.
+#[derive(Clone, Copy, Debug)]
+pub enum Step {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Kin {
     Parent,
@@ -55,6 +64,37 @@ pub struct Trace<'a> {
 impl Layout {
     pub fn relation_label(&self, id: &str) -> &str {
         self.links.get(id).map_or("Fokusperson", |link| &link.label)
+    }
+    /// The nearest card from `from` in the direction of `step`: the next card
+    /// in the same generation, or the card closest in x in the generation
+    /// above or below.
+    pub fn neighbour(&self, from: &str, step: Step) -> Option<&str> {
+        let here = *self.positions.get(from)?;
+        let same_row = |p: Vec2| (p.y - here.y).abs() < DY * 0.5;
+        let others = self.positions.iter().filter(|(id, _)| id.as_str() != from);
+        let (id, _) = match step {
+            Step::Left | Step::Right => {
+                let sign = if matches!(step, Step::Left) { -1. } else { 1. };
+                others
+                    .filter(|(_, p)| same_row(**p) && (p.x - here.x) * sign > 0.)
+                    .min_by(|a, b| (a.1.x - here.x).abs().total_cmp(&(b.1.x - here.x).abs()))?
+            }
+            Step::Up | Step::Down => {
+                let sign = if matches!(step, Step::Up) { -1. } else { 1. };
+                let candidates: Vec<_> = others
+                    .filter(|(_, p)| (p.y - here.y) * sign >= DY * 0.5)
+                    .collect();
+                let row = candidates
+                    .iter()
+                    .map(|(_, p)| (p.y - here.y).abs())
+                    .fold(f32::INFINITY, f32::min);
+                candidates
+                    .into_iter()
+                    .filter(|(_, p)| ((p.y - here.y).abs() - row).abs() < DY * 0.5)
+                    .min_by(|a, b| (a.1.x - here.x).abs().total_cmp(&(b.1.x - here.x).abs()))?
+            }
+        };
+        Some(id)
     }
     pub fn is_side_relative(&self, id: &str) -> bool {
         SIDE_CARD.contains(&self.relation_label(id))
@@ -515,6 +555,30 @@ mod tests {
         let db = crate::archive::parse("0 @C@ INDI\n1 FAMC @F@\n0 @M@ INDI\n1 SEX F\n1 FAMS @F@\n0 @P@ INDI\n1 SEX M\n1 FAMS @F@\n0 @F@ FAM\n1 WIFE @M@\n1 HUSB @P@\n1 CHIL @C@").unwrap();
         let layout = Layout::build(&db, "@C@");
         assert!(layout.positions["@P@"].x < layout.positions["@M@"].x);
+    }
+    #[test]
+    fn arrow_keys_step_to_the_nearest_card() {
+        let mut layout = Layout::default();
+        for (id, x, y) in [
+            ("focus", 0., 0.),
+            ("sibling", DX, 0.),
+            ("far", 3. * DX, 0.),
+            ("father", -DX * 0.5, -DY),
+            ("mother", DX * 0.5, -DY),
+            ("grandfather", -DX * 2., -2. * DY),
+            ("child", DX * 0.4, DY),
+        ] {
+            layout.positions.insert(id.into(), vec2(x, y));
+        }
+        assert_eq!(layout.neighbour("focus", Step::Right), Some("sibling"));
+        assert_eq!(layout.neighbour("sibling", Step::Right), Some("far"));
+        assert_eq!(layout.neighbour("focus", Step::Left), None);
+        // Up chooses the nearest generation, not the nearest card overall.
+        assert_eq!(layout.neighbour("sibling", Step::Up), Some("mother"));
+        assert_eq!(layout.neighbour("father", Step::Up), Some("grandfather"));
+        assert_eq!(layout.neighbour("focus", Step::Down), Some("child"));
+        assert_eq!(layout.neighbour("child", Step::Down), None);
+        assert_eq!(layout.neighbour("missing", Step::Up), None);
     }
     #[test]
     fn siblings_share_one_rail_with_vertical_drops() {

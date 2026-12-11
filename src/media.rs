@@ -192,6 +192,10 @@ impl Gallery {
         Ok((db, gallery))
     }
 
+    /// Whether the picture viewer window is open.
+    pub fn is_viewing(&self) -> bool {
+        self.enlarged
+    }
     pub fn has_portrait(&self, id: &str) -> bool {
         self.portraits.contains_key(id)
     }

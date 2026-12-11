@@ -1,6 +1,6 @@
 use crate::{
     archive::{Archive, Person},
-    layout::{CARD, Layout},
+    layout::{CARD, Layout, Step},
     palette::{self, INK, PAPER},
 };
 use eframe::egui::{
@@ -145,6 +145,7 @@ pub fn show(
     camera: &mut Camera,
     transition: &mut Option<Transition>,
     portraits: &mut Portraits,
+    keys: bool,
 ) -> Option<Pick> {
     let (area, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let focus = layout.positions[&p.id];
@@ -174,6 +175,11 @@ pub fn show(
             camera.zoom(factor, mouse - area.center());
         }
     }
+    let keyed = if keys {
+        keyboard(ui, layout, &p.id, chosen, area, camera, transition)
+    } else {
+        None
+    };
     let mut opacity = 1.;
     if let Some(motion) = transition {
         let now = ui.input(|i| i.time);
@@ -211,6 +217,68 @@ pub fn show(
     paint_tree(
         &painter, &response, db, p, chosen, layout, *camera, true, portraits,
     )
+    .or(keyed)
+}
+
+/// Arrow keys move the chosen card and Return focuses it. The view glides
+/// just enough to keep the chosen card on screen.
+fn keyboard(
+    ui: &Ui,
+    layout: &Layout,
+    focus_id: &str,
+    chosen: &str,
+    area: Rect,
+    camera: &mut Camera,
+    transition: &mut Option<Transition>,
+) -> Option<Pick> {
+    let from = if layout.positions.contains_key(chosen) {
+        chosen
+    } else {
+        focus_id
+    };
+    let (step, enter) = ui.input_mut(|i| {
+        use egui::{Key, Modifiers};
+        let step = [
+            (Key::ArrowLeft, Step::Left),
+            (Key::ArrowRight, Step::Right),
+            (Key::ArrowUp, Step::Up),
+            (Key::ArrowDown, Step::Down),
+        ]
+        .into_iter()
+        .find(|(key, _)| i.consume_key(Modifiers::NONE, *key))
+        .map(|(_, step)| step);
+        (step, i.consume_key(Modifiers::NONE, Key::Enter))
+    });
+    if enter {
+        return Some(Pick::Focus(from.to_owned()));
+    }
+    let next = layout.neighbour(from, step?)?;
+    let view = transition.as_ref().map_or(*camera, |m| m.target);
+    let offset = layout.positions[next] - layout.positions[focus_id];
+    let card = Rect::from_center_size(
+        area.center() + view.pan + offset * view.scale,
+        CARD * view.scale,
+    );
+    let inner = area.shrink(24.);
+    let shift = |lo: f32, hi: f32, min: f32, max: f32| {
+        if lo < min {
+            min - lo
+        } else if hi > max {
+            max - hi
+        } else {
+            0.
+        }
+    };
+    let delta = vec2(
+        shift(card.left(), card.right(), inner.left(), inner.right()),
+        shift(card.top(), card.bottom(), inner.top(), inner.bottom()),
+    );
+    if delta != Vec2::ZERO {
+        let mut target = view;
+        target.pan += delta;
+        *transition = Some(Transition::camera(*camera, target));
+    }
+    Some(Pick::Choose(next.to_owned()))
 }
 
 fn paint_tree(
