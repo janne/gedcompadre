@@ -55,6 +55,8 @@ struct Explorer {
     selected: String,
     /// The person shown in the side panel and framed in the tree.
     chosen: String,
+    /// The person the side panel showed last, to scroll it to the top on a change.
+    card_shown: String,
     layout: layout::Layout,
     side_depth: usize,
     gallery: media::Gallery,
@@ -522,10 +524,15 @@ impl eframe::App for Explorer {
                 if let Some(p) = self.db.people.get(&self.chosen) {
                     // Scrolling sideways when something is wider than the panel
                     // keeps the panel at the width it was dragged to.
-                    egui::ScrollArea::both()
+                    let mut scroll = egui::ScrollArea::both()
                         .auto_shrink([false, true])
-                        .id_salt(("person", &p.id))
-                        .show(ui, |ui| {
+                        .id_salt("person");
+                    // Every new person starts at the top of the card.
+                    if self.card_shown != p.id {
+                        self.card_shown.clone_from(&p.id);
+                        scroll = scroll.scroll_offset(egui::Vec2::ZERO);
+                    }
+                    scroll.show(ui, |ui| {
                             ui.add_space(12.);
                             ui.small(format!("Personkort  ·  {}", p.id.trim_matches('@')));
                             ui.label(title(&p.name, 25.));
