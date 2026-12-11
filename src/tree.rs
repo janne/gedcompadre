@@ -38,6 +38,15 @@ impl Camera {
         self.center();
         self.scale = FOCUS_SCALE;
     }
+    /// Centre the card `offset` from the focus card, zoomed like `frame`.
+    pub fn frame_at(&mut self, offset: Vec2) {
+        self.scale = FOCUS_SCALE;
+        self.pan = -offset * self.scale;
+    }
+    #[cfg(test)]
+    pub fn pan(&self) -> Vec2 {
+        self.pan
+    }
     /// Whether the view already is as `frame` leaves it, allowing for a
     /// pixel of panning and a percent of zoom.
     pub fn is_framed(&self) -> bool {

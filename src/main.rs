@@ -217,10 +217,22 @@ impl Explorer {
         }
     }
     fn show_hit(&mut self) {
-        if let Some(id) = self.hits.get(self.hit).cloned() {
-            // Show the hit the same way as the Fokusera button.
+        let Some(id) = self.hits.get(self.hit).cloned() else {
+            return;
+        };
+        // A hit in the tree is chosen and framed without becoming the focus,
+        // so its relation to the focus person stays visible.
+        let (Some(at), Some(focus)) = (
+            self.layout.positions.get(&id),
+            self.layout.positions.get(&self.selected),
+        ) else {
             self.change_person(id, true);
-        }
+            return;
+        };
+        let mut target = self.camera;
+        target.frame_at(*at - *focus);
+        self.chosen = id;
+        self.transition = Some(tree::Transition::camera(self.camera, target));
     }
     fn search_field(&mut self, ui: &mut Ui) {
         let field = egui::Id::new("sökfält");
@@ -709,22 +721,34 @@ mod tests {
         app.change_person("@B@".into(), true);
         assert_eq!(app.back, ["@A@"]);
         assert!(app.transition.is_some());
+        // Hits in the tree are chosen and framed, but the focus stays.
         app.query = "and".into();
         app.run_search();
         assert_eq!(app.hits.len(), 2);
-        let first = app.selected.clone();
+        let first = app.chosen.clone();
         app.step_hit(true);
-        assert_ne!(app.selected, first);
-        assert_eq!(app.chosen, app.selected);
+        assert_ne!(app.chosen, first);
+        assert_eq!(app.selected, "@B@");
         app.step_hit(true);
-        assert_eq!(app.selected, first);
+        assert_eq!(app.chosen, first);
         app.step_hit(false);
         assert_eq!(app.hit, 1);
-        // A hit ends up framed like after Fokusera.
-        let mut end = app.camera;
-        if let Some(motion) = &app.transition {
-            end = motion.target();
-        }
+        assert_eq!(app.chosen, app.hits[1]);
+        app.hit = app.hits.iter().position(|h| h == "@A@").unwrap();
+        app.show_hit();
+        assert_eq!((app.selected.as_str(), app.chosen.as_str()), ("@B@", "@A@"));
+        let end = app.transition.as_ref().unwrap().target();
+        let offset = app.layout.positions["@A@"] - app.layout.positions["@B@"];
+        assert!(offset.length() > 1.);
+        let mut framed = end;
+        framed.frame_at(offset);
+        assert_eq!((end.scale, end.pan()), (framed.scale, framed.pan()));
+        assert!(!end.is_framed());
+        // A hit outside the tree becomes the focus, framed like after Fokusera.
+        app.query = "cia".into();
+        app.run_search();
+        assert_eq!((app.selected.as_str(), app.chosen.as_str()), ("@C@", "@C@"));
+        let end = app.transition.as_ref().map_or(app.camera, |m| m.target());
         assert!(end.is_framed());
     }
 
