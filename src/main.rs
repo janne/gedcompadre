@@ -57,6 +57,10 @@ struct Explorer {
     chosen: String,
     /// The person the side panel showed last, to scroll it to the top on a change.
     card_shown: String,
+    /// Whether the list of search hits is unfolded below the search field.
+    list_open: bool,
+    /// How far the hit list is scrolled, to keep the current hit in view.
+    list_offset: f32,
     layout: layout::Layout,
     side_depth: usize,
     gallery: media::Gallery,
@@ -194,6 +198,11 @@ impl Explorer {
         }
     }
     fn run_search(&mut self) {
+        self.find_hits();
+        self.show_hit();
+    }
+    /// Search without moving the tree, preferring an exact name match.
+    fn find_hits(&mut self) {
         self.hits = if self.query.trim().is_empty() {
             Vec::new()
         } else {
@@ -205,7 +214,82 @@ impl Explorer {
             .iter()
             .position(|id| self.db.people[id].name.to_lowercase() == q)
             .unwrap_or(0);
-        self.show_hit();
+    }
+    /// The hits as clickable rows, ten at a time, with the current one marked.
+    /// Returns the row that was clicked.
+    fn hit_rows(&mut self, ui: &mut Ui, follow: bool) -> Option<usize> {
+        const ROW: f32 = 26.;
+        const SHOWN: usize = 10;
+        let view = ROW * self.hits.len().min(SHOWN) as f32;
+        if follow {
+            let top = ROW * self.hit as f32;
+            self.list_offset = self.list_offset.clamp(top + ROW - view, top);
+        }
+        let mut picked = None;
+        ui.add_space(2.);
+        let output = egui::ScrollArea::vertical()
+            .id_salt("sökträfflista")
+            .max_height(view)
+            .auto_shrink([false, true])
+            .vertical_scroll_offset(self.list_offset)
+            .show_rows(ui, ROW, self.hits.len(), |ui, rows| {
+                ui.spacing_mut().item_spacing.y = 0.;
+                for i in rows {
+                    let p = &self.db.people[&self.hits[i]];
+                    let (rect, response) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), ROW),
+                        egui::Sense::click(),
+                    );
+                    if i == self.hit || response.hovered() {
+                        let fill = if i == self.hit {
+                            palette::SAGE_TINT
+                        } else {
+                            ui.visuals().widgets.hovered.weak_bg_fill
+                        };
+                        ui.painter().rect_filled(rect, 6, fill);
+                    }
+                    let years = ui.painter().layout_no_wrap(
+                        p.lifespan(),
+                        egui::TextStyle::Small.resolve(ui.style()),
+                        palette::MUTED,
+                    );
+                    let inner = rect.shrink2(egui::vec2(6., 0.));
+                    let name = ui.fonts(|f| {
+                        let mut job = egui::text::LayoutJob::simple_singleline(
+                            p.name.clone(),
+                            egui::TextStyle::Body.resolve(ui.style()),
+                            INK,
+                        );
+                        job.wrap = egui::text::TextWrapping::truncate_at_width(
+                            (inner.width() - years.size().x - 8.).max(30.),
+                        );
+                        f.layout_job(job)
+                    });
+                    let painter = ui.painter();
+                    painter.galley(
+                        egui::pos2(inner.left(), inner.center().y - name.size().y / 2.),
+                        name,
+                        INK,
+                    );
+                    painter.galley(
+                        egui::pos2(
+                            inner.right() - years.size().x,
+                            inner.center().y - years.size().y / 2.,
+                        ),
+                        years,
+                        palette::MUTED,
+                    );
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &p.name)
+                    });
+                    if response.clicked() {
+                        picked = Some(i);
+                    }
+                }
+            });
+        self.list_offset = output.state.offset.y;
+        ui.add_space(4.);
+        picked
     }
     fn step_hit(&mut self, forward: bool) {
         let n = self.hits.len();
@@ -228,6 +312,8 @@ impl Explorer {
         let field = egui::Id::new("sökfält");
         let focused = ui.memory(|m| m.has_focus(field));
         let mut step = None;
+        let mut pick = None;
+        let mut done = false;
         let mut clear = false;
         ui.input_mut(|i| {
             use egui::{Key, Modifiers};
@@ -243,14 +329,13 @@ impl Explorer {
             if !focused {
                 return;
             }
-            if i.consume_key(Modifiers::SHIFT, Key::Enter)
-                || i.consume_key(Modifiers::NONE, Key::ArrowUp)
-            {
+            if i.consume_key(Modifiers::NONE, Key::ArrowUp) {
                 step = Some(false);
-            } else if i.consume_key(Modifiers::NONE, Key::Enter)
-                || i.consume_key(Modifiers::NONE, Key::ArrowDown)
-            {
+            } else if i.consume_key(Modifiers::NONE, Key::ArrowDown) {
                 step = Some(true);
+            } else if i.consume_key(Modifiers::NONE, Key::Enter) {
+                // The hit is already shown; Return just puts the list away.
+                done = true;
             }
         });
         let mut changed = false;
@@ -282,6 +367,13 @@ impl Explorer {
                     edit.request_focus();
                 }
                 changed = edit.changed();
+                // Clicking the field shows the hits of the last search again.
+                if (edit.clicked() || edit.gained_focus()) && !self.query.trim().is_empty() {
+                    if self.hits.is_empty() {
+                        self.find_hits();
+                    }
+                    self.list_open = true;
+                }
                 let (r, response) =
                     ui.allocate_exact_size(egui::vec2(18., 26.), egui::Sense::click());
                 if !self.query.is_empty() {
@@ -301,8 +393,11 @@ impl Explorer {
                 }
             }));
         let anchor = frame.response.rect;
-        if !self.query.trim().is_empty() {
-            egui::Area::new(egui::Id::new("sökträffar"))
+        if changed || step.is_some() {
+            self.list_open = !self.query.trim().is_empty();
+        }
+        if self.list_open && !self.query.trim().is_empty() {
+            let list = egui::Area::new(egui::Id::new("sökträffar"))
                 .order(egui::Order::Foreground)
                 .fixed_pos(anchor.left_bottom() + egui::vec2(0., 6.))
                 .show(ui.ctx(), |ui| {
@@ -319,7 +414,7 @@ impl Explorer {
                                 if icon_button(ui, many, Icon::Up, "Föregående träff (↑)") {
                                     step = Some(false);
                                 }
-                                if icon_button(ui, many, Icon::Down, "Nästa träff (↓ eller Return)") {
+                                if icon_button(ui, many, Icon::Down, "Nästa träff (↓)") {
                                     step = Some(true);
                                 }
                                 ui.with_layout(
@@ -333,8 +428,22 @@ impl Explorer {
                                     },
                                 );
                             });
+                            if !self.hits.is_empty() {
+                                pick = pick.or(self.hit_rows(ui, step.is_some() || changed));
+                            }
                         });
                 });
+            // A click anywhere else puts the list away.
+            let rect = list.response.rect;
+            let outside = ui.input(|i| {
+                i.pointer.any_pressed()
+                    && i.pointer
+                        .interact_pos()
+                        .is_some_and(|p| !rect.contains(p) && !anchor.contains(p))
+            });
+            if outside {
+                self.list_open = false;
+            }
         }
         if changed {
             self.run_search();
@@ -344,9 +453,18 @@ impl Explorer {
             // Keep typing and stepping with the keyboard after clicking an arrow.
             self.focus_search = !focused;
         }
+        if let Some(i) = pick {
+            self.hit = i;
+            self.show_hit();
+        }
+        if pick.is_some() || done {
+            self.list_open = false;
+            ui.memory_mut(|m| m.surrender_focus(field));
+        }
         if clear {
             self.query.clear();
             self.hits.clear();
+            self.list_open = false;
             ui.memory_mut(|m| m.surrender_focus(field));
         }
     }
@@ -729,6 +847,11 @@ mod tests {
         assert_eq!(app.selected, first);
         app.step_hit(false);
         assert_eq!(app.hit, 1);
+        // Reopening the list searches again without moving the tree.
+        let shown = app.selected.clone();
+        app.hits.clear();
+        app.find_hits();
+        assert_eq!((app.hits.len(), &app.selected), (2, &shown));
         // A hit ends up framed like after Fokusera.
         let mut end = app.camera;
         if let Some(motion) = &app.transition {
