@@ -516,14 +516,6 @@ impl eframe::App for Explorer {
             .width_range(210.0..=420.0)
             .show(ctx, |ui| {
                 if let Some(p) = self.db.people.get(&self.chosen) {
-                    if ui
-                        .button("Fokusera")
-                        .on_hover_text("Gör vald person till fokusperson och centrera kortet")
-                        .clicked()
-                    {
-                        refocus = Some(p.id.clone());
-                    }
-                    ui.separator();
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, true])
                         .id_salt(("person", &p.id))
@@ -556,9 +548,6 @@ impl eframe::App for Explorer {
             });
         if let Some(id) = next.take() {
             self.chosen = id;
-        }
-        if let Some(id) = refocus.take() {
-            self.change_person(id, true);
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(PAPER))
@@ -622,9 +611,14 @@ impl eframe::App for Explorer {
                         if ui.button("Anpassa zoom").clicked() {
                             fit = true;
                         }
-                        if ui.button("Centrera").clicked() {
-                            self.transition = None;
-                            self.camera.focus();
+                        if ui
+                            .button("Fokusera")
+                            .on_hover_text(
+                                "Gör vald person till fokusperson och centrera kortet",
+                            )
+                            .clicked()
+                        {
+                            refocus = Some(self.chosen.clone());
                         }
                         ui.add_space(6.);
                         self.search_field(ui);
