@@ -1,11 +1,13 @@
 use crate::{
     archive::{Archive, Person},
-    layout::{CARD, Layout},
+    layout::{CARD, Layout, Step},
     palette::{self, INK, PAPER},
 };
 use eframe::egui::{
     self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, vec2,
 };
+
+const FOCUS_SCALE: f32 = 1.;
 
 #[derive(Clone, Copy)]
 pub struct Camera {
@@ -15,8 +17,9 @@ pub struct Camera {
 
 impl Default for Camera {
     fn default() -> Self {
+        // Start as if the focus person had just been focused.
         Self {
-            scale: 0.78,
+            scale: FOCUS_SCALE,
             pan: Vec2::ZERO,
         }
     }
@@ -30,12 +33,15 @@ impl Camera {
         self.center();
         self.scale = self.scale.max(0.65);
     }
-    pub fn follow_card(&mut self, offset_x: f32) {
-        self.pan.x += offset_x * self.scale;
-        self.pan.y = 0.;
-        if self.scale < 0.24 {
-            self.scale = 0.65;
-        }
+    /// Centre the focus card at a zoom where names and portraits are easy to read.
+    pub fn frame(&mut self) {
+        self.center();
+        self.scale = FOCUS_SCALE;
+    }
+    /// Whether the view already is as `frame` leaves it, allowing for a
+    /// pixel of panning and a percent of zoom.
+    pub fn is_framed(&self) -> bool {
+        self.pan.length() < 1. && (self.scale / FOCUS_SCALE - 1.).abs() < 0.01
     }
     fn fit(&mut self, area: Rect, bounds: Rect, focus: Vec2) {
         let available = area.size() * 0.94;
@@ -69,8 +75,8 @@ pub enum Pick {
 }
 
 pub struct Transition {
-    old_layout: Layout,
-    old_id: String,
+    /// The previous tree that fades out, or `None` when only the camera moves.
+    old: Option<(Layout, String)>,
     from: Camera,
     target: Camera,
     anchor: Vec2,
@@ -91,13 +97,27 @@ impl Transition {
             .copied()
             .unwrap_or(Vec2::ZERO);
         Self {
-            old_layout,
-            old_id,
+            old: Some((old_layout, old_id)),
             from,
             target,
             anchor,
             start: None,
         }
+    }
+    /// Move the camera within the same tree.
+    pub fn camera(from: Camera, target: Camera) -> Self {
+        Self {
+            old: None,
+            from,
+            target,
+            anchor: Vec2::ZERO,
+            start: None,
+        }
+    }
+    /// Where the camera ends up.
+    #[cfg(test)]
+    pub fn target(&self) -> Camera {
+        self.target
     }
     fn sample(&self, t: f32) -> (Camera, Camera) {
         let t = t.clamp(0., 1.);
@@ -125,6 +145,7 @@ pub fn show(
     camera: &mut Camera,
     transition: &mut Option<Transition>,
     portraits: &mut Portraits,
+    keys: bool,
 ) -> Option<Pick> {
     let (area, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let focus = layout.positions[&p.id];
@@ -154,6 +175,11 @@ pub fn show(
             camera.zoom(factor, mouse - area.center());
         }
     }
+    let keyed = if keys {
+        keyboard(ui, layout, &p.id, chosen, area, camera, transition)
+    } else {
+        None
+    };
     let mut opacity = 1.;
     if let Some(motion) = transition {
         let now = ui.input(|i| i.time);
@@ -162,24 +188,28 @@ pub fn show(
             let t = elapsed as f32;
             let (old, current) = motion.sample(t);
             *camera = current;
-            opacity = t * t * (3. - 2. * t);
-            let mut outgoing = painter.clone();
-            outgoing.multiply_opacity(1. - opacity);
-            paint_tree(
-                &outgoing,
-                &response,
-                db,
-                &db.people[&motion.old_id],
-                "",
-                &motion.old_layout,
-                old,
-                false,
-                portraits,
-            );
+            if let Some((old_layout, old_id)) = &motion.old {
+                opacity = t * t * (3. - 2. * t);
+                let mut outgoing = painter.clone();
+                outgoing.multiply_opacity(1. - opacity);
+                paint_tree(
+                    &outgoing,
+                    &response,
+                    db,
+                    &db.people[old_id],
+                    "",
+                    old_layout,
+                    old,
+                    false,
+                    portraits,
+                );
+            }
             ui.ctx().request_repaint();
         } else {
             *camera = motion.target;
             *transition = None;
+            // Let the toolbar update to the final view.
+            ui.ctx().request_repaint();
         }
     }
     let mut painter = painter;
@@ -187,6 +217,68 @@ pub fn show(
     paint_tree(
         &painter, &response, db, p, chosen, layout, *camera, true, portraits,
     )
+    .or(keyed)
+}
+
+/// Arrow keys move the chosen card and Return focuses it. The view glides
+/// just enough to keep the chosen card on screen.
+fn keyboard(
+    ui: &Ui,
+    layout: &Layout,
+    focus_id: &str,
+    chosen: &str,
+    area: Rect,
+    camera: &mut Camera,
+    transition: &mut Option<Transition>,
+) -> Option<Pick> {
+    let from = if layout.positions.contains_key(chosen) {
+        chosen
+    } else {
+        focus_id
+    };
+    let (step, enter) = ui.input_mut(|i| {
+        use egui::{Key, Modifiers};
+        let step = [
+            (Key::ArrowLeft, Step::Left),
+            (Key::ArrowRight, Step::Right),
+            (Key::ArrowUp, Step::Up),
+            (Key::ArrowDown, Step::Down),
+        ]
+        .into_iter()
+        .find(|(key, _)| i.consume_key(Modifiers::NONE, *key))
+        .map(|(_, step)| step);
+        (step, i.consume_key(Modifiers::NONE, Key::Enter))
+    });
+    if enter {
+        return Some(Pick::Focus(from.to_owned()));
+    }
+    let next = layout.neighbour(from, step?)?;
+    let view = transition.as_ref().map_or(*camera, |m| m.target);
+    let offset = layout.positions[next] - layout.positions[focus_id];
+    let card = Rect::from_center_size(
+        area.center() + view.pan + offset * view.scale,
+        CARD * view.scale,
+    );
+    let inner = area.shrink(24.);
+    let shift = |lo: f32, hi: f32, min: f32, max: f32| {
+        if lo < min {
+            min - lo
+        } else if hi > max {
+            max - hi
+        } else {
+            0.
+        }
+    };
+    let delta = vec2(
+        shift(card.left(), card.right(), inner.left(), inner.right()),
+        shift(card.top(), card.bottom(), inner.top(), inner.bottom()),
+    );
+    if delta != Vec2::ZERO {
+        let mut target = view;
+        target.pan += delta;
+        *transition = Some(Transition::camera(*camera, target));
+    }
+    Some(Pick::Choose(next.to_owned()))
 }
 
 fn paint_tree(
@@ -483,15 +575,15 @@ mod tests {
             pan: vec2(12., 28.),
         };
         let mut target = from;
-        target.follow_card(delta.x);
+        target.frame();
         let motion = Transition::new(layout, "parent".into(), "child", from, target);
         for t in [0., 0.25, 0.5, 0.75, 1.] {
             let (old, new) = motion.sample(t);
             assert!((old.pan + delta * old.scale - new.pan).length() < 0.001);
-            assert!((new.pan.x - target.pan.x).abs() < 0.001);
         }
         assert!((motion.sample(0.).0.pan - from.pan).length() < 0.001);
-        assert_eq!(motion.sample(1.).1.pan, target.pan);
+        let end = motion.sample(1.).1;
+        assert_eq!((end.pan, end.scale), (Vec2::ZERO, FOCUS_SCALE));
     }
     #[test]
     fn includes_all_generations_and_excludes_disconnected_people() {
@@ -530,6 +622,23 @@ mod tests {
         camera.focus();
         assert_eq!(camera.pan, Vec2::ZERO);
         assert!(camera.scale >= 0.65);
+    }
+    #[test]
+    fn starts_framed_like_the_focus_button() {
+        let mut framed = Camera::default();
+        framed.zoom(0.5, vec2(40., 0.));
+        framed.frame();
+        let start = Camera::default();
+        assert_eq!((start.pan, start.scale), (framed.pan, framed.scale));
+        assert!(start.is_framed());
+        let mut moved = start;
+        moved.pan.x += 0.5;
+        assert!(moved.is_framed());
+        moved.pan.x += 2.;
+        assert!(!moved.is_framed());
+        let mut zoomed = start;
+        zoomed.zoom(1.25, Vec2::ZERO);
+        assert!(!zoomed.is_framed());
     }
     #[test]
     fn zoom_preserves_anchor_and_center_preserves_scale() {

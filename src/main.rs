@@ -149,26 +149,29 @@ impl Explorer {
             }
         }
     }
-    fn select(&mut self, id: String) {
-        self.change_person(id, false);
-    }
-    fn change_person(&mut self, id: String, follow: bool) {
+    /// Make `id` the focus person and centre its card. With `frame` the
+    /// card is also zoomed to a comfortable reading size, even if it already
+    /// was the focus.
+    fn change_person(&mut self, id: String, frame: bool) {
         if self.selected != id {
             self.back.push(self.selected.clone());
             self.forward.clear();
-            self.navigate(id, follow);
+            self.navigate(id, frame);
         } else {
             self.chosen = id;
-            if !follow {
-                self.transition = None;
-                self.camera.focus();
+            let mut target = self.camera;
+            if frame {
+                target.frame();
+            } else {
+                target.focus();
             }
+            self.transition = Some(tree::Transition::camera(self.camera, target));
         }
     }
-    fn navigate(&mut self, id: String, follow: bool) {
+    fn navigate(&mut self, id: String, frame: bool) {
         let mut target = self.camera;
-        if follow && let Some(pos) = self.layout.positions.get(&id) {
-            target.follow_card(pos.x);
+        if frame {
+            target.frame();
         } else {
             target.focus();
         }
@@ -215,7 +218,8 @@ impl Explorer {
     }
     fn show_hit(&mut self) {
         if let Some(id) = self.hits.get(self.hit).cloned() {
-            self.select(id);
+            // Show the hit the same way as the Fokusera button.
+            self.change_person(id, true);
         }
     }
     fn search_field(&mut self, ui: &mut Ui) {
@@ -510,15 +514,6 @@ impl eframe::App for Explorer {
             .width_range(210.0..=420.0)
             .show(ctx, |ui| {
                 if let Some(p) = self.db.people.get(&self.chosen) {
-                    let other = self.chosen != self.selected;
-                    if ui
-                        .add_enabled(other, egui::Button::new("Fokusera"))
-                        .on_hover_text("Gör vald person till fokusperson")
-                        .clicked()
-                    {
-                        refocus = Some(p.id.clone());
-                    }
-                    ui.separator();
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, true])
                         .id_salt(("person", &p.id))
@@ -551,9 +546,6 @@ impl eframe::App for Explorer {
             });
         if let Some(id) = next.take() {
             self.chosen = id;
-        }
-        if let Some(id) = refocus.take() {
-            self.change_person(id, true);
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(PAPER))
@@ -617,9 +609,18 @@ impl eframe::App for Explorer {
                         if ui.button("Anpassa zoom").clicked() {
                             fit = true;
                         }
-                        if ui.button("Centrera").clicked() {
-                            self.transition = None;
-                            self.camera.focus();
+                        let framed = self.chosen == self.selected
+                            && self.transition.is_none()
+                            && self.camera.is_framed();
+                        if ui
+                            .add_enabled(!framed, egui::Button::new("Fokusera"))
+                            .on_hover_text(
+                                "Gör vald person till fokusperson och centrera kortet",
+                            )
+                            .on_disabled_hover_text("Kortet är redan fokuserat")
+                            .clicked()
+                        {
+                            refocus = Some(self.chosen.clone());
                         }
                         ui.add_space(6.);
                         self.search_field(ui);
@@ -628,6 +629,9 @@ impl eframe::App for Explorer {
                 ui.separator();
                 let ctx = ui.ctx().clone();
                 self.gallery.receive_portraits(&ctx);
+                // The search field and the picture viewer have their own use for the keys.
+                let keys = !self.gallery.is_viewing()
+                    && !ctx.memory(|m| m.has_focus(egui::Id::new("sökfält")));
                 let gallery = &mut self.gallery;
                 let mut portraits = |id: &str, load: bool| {
                     gallery
@@ -644,6 +648,7 @@ impl eframe::App for Explorer {
                     &mut self.camera,
                     &mut self.transition,
                     &mut portraits,
+                    keys,
                 ) {
                     Some(tree::Pick::Choose(id)) => self.chosen = id,
                     Some(tree::Pick::Focus(id)) => refocus = Some(id),
@@ -673,7 +678,7 @@ mod tests {
             db,
             ..Default::default()
         };
-        app.select("@P2@".into());
+        app.change_person("@P2@".into(), false);
         assert_eq!(app.back, ["@P1@"]);
         assert_eq!(app.selected, "@P2@");
     }
@@ -692,6 +697,12 @@ mod tests {
         assert_eq!(app.selected, "@A@");
         app.change_person(app.chosen.clone(), true);
         assert_eq!((app.selected.as_str(), app.chosen.as_str()), ("@B@", "@B@"));
+        // Focusing the same card again recentres it without new history.
+        app.transition = None;
+        app.camera.zoom(2., egui::vec2(300., 0.));
+        app.change_person("@B@".into(), true);
+        assert_eq!(app.back, ["@A@"]);
+        assert!(app.transition.is_some());
         app.query = "and".into();
         app.run_search();
         assert_eq!(app.hits.len(), 2);
@@ -703,6 +714,12 @@ mod tests {
         assert_eq!(app.selected, first);
         app.step_hit(false);
         assert_eq!(app.hit, 1);
+        // A hit ends up framed like after Fokusera.
+        let mut end = app.camera;
+        if let Some(motion) = &app.transition {
+            end = motion.target();
+        }
+        assert!(end.is_framed());
     }
 
     #[test]
@@ -725,7 +742,7 @@ mod tests {
         std::fs::copy(&path, &other).unwrap();
         let mut storage = Storage::default();
         let mut app = Explorer::new(Some(path.clone()), None);
-        app.select("@B@".into());
+        app.change_person("@B@".into(), false);
         eframe::App::save(&mut app, &mut storage);
         let reopened = Explorer::new(None, Some(&storage));
         assert_eq!(reopened.selected, "@B@");
@@ -772,7 +789,7 @@ mod tests {
             reopened.layout.positions["@C@"]
         );
         assert_eq!(reopened.db.search("Bo Exempel"), ["@C@"]);
-        reopened.select("@C@".into());
+        reopened.change_person("@C@".into(), false);
         assert_eq!(reopened.selected, "@C@");
         assert_eq!(reopened.back, ["@P@"]);
     }
