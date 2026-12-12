@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Bygger Gedcompadre-macOS-arm64.zip lokalt och installerar versionen:
-#   appen i /Applications, ged i ~/.local/bin och AI-skillen i ~/.agents/skills.
+#   appen i /Applications, ged och disged i ~/.local/bin och AI-skillen i ~/.agents/skills.
 #
 #   --no-install      bygg bara paketet
 #   --upload [TAGG]   ladda upp paketet till senaste releasen eller angiven tagg
@@ -41,9 +41,10 @@ cp src/icons/Gedcompadre.icns "$contents/Resources/"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 install -m 755 target/release/ged "$dist/ged"
+install -m 755 target/release/disged "$dist/disged"
 cp packaging/README.md "$dist/README.md"
 cp -R skills/gedcompadre "$dist/skills/"
-(cd "$dist" && zip -qr Gedcompadre-macOS-arm64.zip Gedcompadre.app ged skills README.md)
+(cd "$dist" && zip -qr Gedcompadre-macOS-arm64.zip Gedcompadre.app ged disged skills README.md)
 package=$dist/Gedcompadre-macOS-arm64.zip
 unzip -tq "$package"
 echo "Byggde $package"
@@ -53,9 +54,10 @@ if $install; then
   cp -R "$app" /Applications/
   mkdir -p ~/.local/bin ~/.agents/skills
   install -m 755 "$dist/ged" ~/.local/bin/ged
+  install -m 755 "$dist/disged" ~/.local/bin/disged
   rm -rf ~/.agents/skills/gedcompadre
   cp -R "$dist/skills/gedcompadre" ~/.agents/skills/
-  echo "Installerade /Applications/Gedcompadre.app, ~/.local/bin/ged och ~/.agents/skills/gedcompadre"
+  echo "Installerade /Applications/Gedcompadre.app, ~/.local/bin/ged, ~/.local/bin/disged och ~/.agents/skills/gedcompadre"
 fi
 
 if $upload; then
