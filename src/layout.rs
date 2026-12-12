@@ -22,6 +22,9 @@ pub struct Layout {
     pub side_counts: [usize; SIDE_GROUPS.len()],
     pub positions: HashMap<String, Vec2>,
     pub edges: Vec<[Vec2; 2]>,
+    /// Edges of families whose children stand far to the side of their
+    /// fork. They are drawn faintly so the long lines do not crowd the tree.
+    pub faint: HashSet<usize>,
     pub ancestor_junctions: Vec<Vec2>,
     pub family_edges: HashMap<String, std::ops::Range<usize>>,
     pub bounds: Option<Rect>,
@@ -516,8 +519,23 @@ impl Layout {
             let start = layout.edges.len();
             let y = fork.rail;
             layout.edges.extend(fork.head);
+            // A family whose nearest child stands more than two cards from
+            // its fork gets a faint line down and across. The focus person's
+            // own and parents' families always stay clear.
+            let detour = fork
+                .children
+                .iter()
+                .map(|c| (c.x - fork.junction.x).abs())
+                .fold(f32::INFINITY, f32::min);
+            let far = detour > 2. * DX && fork.junction.y < -DY;
+            if far {
+                layout.faint.insert(layout.edges.len());
+            }
             layout.edges.push([fork.junction, vec2(fork.junction.x, y)]);
             if fork.right - fork.left > 1. {
+                if far {
+                    layout.faint.insert(layout.edges.len());
+                }
                 layout
                     .edges
                     .push([vec2(fork.left, y), vec2(fork.right, y)]);

@@ -353,7 +353,16 @@ fn paint_tree(
     let trace = hover_id.map(|id| layout.trace(id));
     // While a path is shown, the other lines step back.
     let fade = |c: Color32| if trace.is_some() { c.gamma_multiply(0.3) } else { c };
-    draw(&layout.edges, fade(palette::LINE), branch_width);
+    // Long lines to children far to the side are drawn faintly.
+    let (faint, plain): (Vec<_>, Vec<_>) = layout
+        .edges
+        .iter()
+        .enumerate()
+        .partition(|(i, _)| layout.faint.contains(i));
+    let plain: Vec<[Vec2; 2]> = plain.into_iter().map(|(_, e)| *e).collect();
+    let faint: Vec<[Vec2; 2]> = faint.into_iter().map(|(_, e)| *e).collect();
+    draw(&faint, fade(palette::LINE.gamma_multiply(0.35)), branch_width * 0.8);
+    draw(&plain, fade(palette::LINE), branch_width);
     draw(&highlighted, fade(INK), branch_width);
     if let Some(path) = &trace {
         let hover_width = (branch_width + 1.25).max(2.5);
