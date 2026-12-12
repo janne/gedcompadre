@@ -1,9 +1,9 @@
 ---
 name: gedcompadre
-description: Undersök lokala GEDCOM- och ziparkiv med ged när användaren frågar om personer, livshändelser, släktskap eller möjliga dubletter i sitt släktträd.
+description: Undersök lokala GEDCOM-, zip- och GEDZIP-arkiv med ged när användaren frågar om personer, livshändelser, släktskap eller möjliga dubletter i sitt släktträd, och exportera från Disgen med disged.
 ---
 
-Kör det medföljande skrivskyddade verktyget `ged`. Använd dess fullständiga sökväg om det saknas i PATH. Ange användarens arkiv med `--file "sökväg"`. Om arbetsmappen innehåller precis en .ged eller .zip kan flaggan utelämnas. Om flera hittas och användaren inte har valt arkiv, be om filnamnet.
+Kör det medföljande skrivskyddade verktyget `ged`. Använd dess fullständiga sökväg om det saknas i PATH. Ange användarens arkiv med `--file "sökväg"`. Om arbetsmappen innehåller precis en .ged, .zip eller .gdz kan flaggan utelämnas. `ged` läser GEDCOM 5.5 och 7 i UTF-8, ANSEL och ANSI, och GEDZIP-filer (.gdz) från GEDCOM 7. Om flera hittas och användaren inte har valt arkiv, be om filnamnet.
 
 - `ged info` ger antal personer och familjer samt GEDCOM-filens sökväg (inuti arkivet för zip).
 - `ged search "förnamn efternamn"` ger person-ID, namn och levnadsår. Alla registrerade NAME-poster är sökbara med eller utan diakritiska tecken. Varje person visas en gång. `matched_name` anger den första matchande namnformen. Följ upp med ID så att namnar hålls isär.
@@ -25,3 +25,13 @@ Använd `--json` för strukturerade svar. Med `ged compare --file BAS --other AN
 Använd `relation FRÅN TILL` för en kortaste känd väg med en svensk relationsbeskrivning från den första personens perspektiv, `duplicates` för kandidatpar med underlag och `check` för länkfel, ancykler och sammanhängande grupper. En väg via partner är en familjekoppling och kan gå utanför biologiska anor.
 
 `merge-person BEHÅLL TA_BORT`, `add-person NAMN` och `import ID --other KÄLLA` visar föreslagna ändringar. För en import till en befintlig person används `--into ID` och vid behov `--fields BIRT,BAPM`. Ange målfamilj och roll när en ny person ska knytas till en familj. Med `--plan` kan förslaget sparas utanför originalmapparna. När användaren vill skapa en ändrad export, kör `apply PLAN --file BAS --out NY.zip` och ange samma `--other` vid import. Granska resultatet med `check` och berörda personers familjekort. Redovisa `fields_not_copied` (befintlig SEX/RESN behålls, RIN och CHAN förs inte över), `reused_records` (identiska källor och notiser återanvänds) samt mediefiler som `ged` varnar för att den inte kan kopiera.
+
+## Exportera från Disgen med disged
+
+Disgens egen GEDCOM-export tar bort radbrytningarna i notiser, byter ut tecken som č och ė mot `*` i ANSEL och hoppar över bland annat flaggor, ortregistret och familjer utan föräldrar. Om användaren har Disgen och vill ha en fullständigare export, kör det medföljande verktyget `disged`:
+
+`disged DISGEN --out NAMN.gdz`
+
+DISGEN kan vara en säkerhetskopia från Disgen (`DG2025_….zip`), Disgens datamapp (med `Data` och `DgPic`) eller filen `disgen.db`. Resultatet är en GEDZIP-fil med `gedcom.ged` i GEDCOM 7 och alla bilder och dokument som personerna hänvisar till. `disged` öppnar Disgens filer bara för läsning. Lägg utfilen utanför Disgen-mapparna och `data/`. Verktyget är byggt för databasen i Disgen 2025.
+
+Person-ID:n blir desamma som i Disgens export (`I01`–`I09`, sedan `I10` …), så de kan jämföras direkt med `ged compare`. Familje-ID:n bygger på Disgens interna nummer och skiljer sig från Disgens export. Uppgifter som saknar motsvarighet i GEDCOM 7 står med egna taggar, som syns i `ged person ID --full --json`: `_FLAG` (flagga), `_PLACE` (plats i ortregistret), `_GROUP` (källgrupp), `_NODUP` (markerat som inte dublett) och `_TODO` (att-göra-lista). `PEDI FOSTER` anger fosterbarn. En källhänvisning utan källpost skrivs som `SOUR @VOID@` med texten i `PAGE`. `apply` skriver bara vanliga .zip-filer.
