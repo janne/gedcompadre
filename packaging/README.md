@@ -11,11 +11,11 @@ Klicka på **Öppna GEDCOM…** och välj din export. Om du använder Disgen beh
 
 GEDCOM är standarden för själva släktuppgifterna. GEDCOM 7 beskriver också ett särskilt zipformat, GEDZIP (`.gdz`), där släktfilen heter `gedcom.ged` och ligger i arkivets rot. I en vanlig `.zip` som du öppnar med Gedcompadre kan släktfilen ha valfritt namn med ändelsen `.ged`. [FamilySearchs GEDCOM-specifikation](https://gedcom.io/specifications/FamilySearchGEDCOMv7.html#chapter-4-gedzip)
 
-På personkortet kan du bläddra bland JPEG- och PNG-bilder, läsa bildtexter och spela upp WAV-filer. Dokument som pdf-, Word- och Excel-filer listas under **Dokument** och öppnas i datorns vanliga program när du klickar på dem. Med **Spara…** sparar du en kopia. Program och skript i ett arkiv öppnas aldrig. Familjebilder visas hos båda parterna. Vid nästa start öppnas samma arkiv med den senast valda personen. Om du flyttar arkivet kan du välja det igen med **Öppna GEDCOM…**.
+På personkortet kan du bläddra bland JPEG- och PNG-bilder och läsa bildtexter. WAV-filer listas under **Ljud** med en liten spelare där du kan spela, pausa, stoppa, gå tio sekunder bakåt och dra i reglaget för att spola. Dokument som pdf-, Word- och Excel-filer listas under **Dokument** och öppnas i datorns vanliga program när du klickar på dem. Med **Spara…** sparar du en kopia. Program och skript i ett arkiv öppnas aldrig. Familjebilder visas hos båda parterna. Vid nästa start öppnas samma arkiv med den senast valda personen. Om du flyttar arkivet kan du välja det igen med **Öppna GEDCOM…**.
 
 ## Kör på Linux
 
-Packa upp `Gedcompadre-Linux-x64.zip` och kör `./Gedcompadre` från den uppackade mappen. Versionen är byggd för x86-64 med Debian 12 som bas och stöder X11 och Wayland. För WAV-uppspelning används `aplay` (paketet `alsa-utils` på Debian).
+Packa upp `Gedcompadre-Linux-x64.zip` och kör `./Gedcompadre` från den uppackade mappen. Versionen är byggd för x86-64 med Debian 12 som bas och stöder X11 och Wayland. Ljudet spelas upp via ALSA (paketet `libasound2` på Debian).
 
 ## Exportera från Disgen med disged
 

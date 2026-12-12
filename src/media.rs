@@ -52,6 +52,11 @@ pub struct Gallery {
     /// Copies of documents under their own names, made when they are opened.
     opened: Option<tempfile::TempDir>,
     document_note: Option<String>,
+    /// Sound files, played in the app with a small player.
+    sounds: HashMap<String, Vec<Item>>,
+    player: Option<Player>,
+    sound_lengths: HashMap<PathBuf, Option<std::time::Duration>>,
+    sound_note: Option<String>,
     portraits: HashMap<String, PathBuf>,
     thumbs: HashMap<String, Thumb>,
     workers: Option<ThumbWorkers>,
@@ -113,8 +118,10 @@ impl Gallery {
                     continue;
                 }
                 let ext = extension(relative);
-                let shelf = if matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "wav") {
+                let shelf = if matches!(ext.as_str(), "jpg" | "jpeg" | "png") {
                     &mut self.by_person
+                } else if ext == "wav" {
+                    &mut self.sounds
                 } else if DOCUMENTS.contains(&ext.as_str()) {
                     &mut self.documents
                 } else {
@@ -265,9 +272,133 @@ impl Gallery {
             self.preview = None;
             self.enlarged = false;
             self.document_note = None;
+            self.sound_note = None;
+            self.player = None;
         }
         self.show_pictures(ui, id);
+        self.show_sounds(ui, id);
         self.show_documents(ui, id);
+    }
+
+    /// One small player per sound: play and pause, stop, ten seconds back
+    /// and a slider to move in the recording.
+    fn show_sounds(&mut self, ui: &mut egui::Ui, id: &str) {
+        use std::time::Duration;
+        let Some(items) = self.sounds.get(id) else {
+            return;
+        };
+        ui.add_space(8.);
+        ui.label(crate::title("Ljud", 18.));
+        let mut action = None;
+        let mut playing_any = false;
+        for (i, item) in items.iter().enumerate() {
+            let active = self.player.as_ref().filter(|p| p.path == item.path);
+            let finished = active.is_some_and(|p| p.sink.empty());
+            let playing = active.is_some_and(|p| !p.sink.is_paused()) && !finished;
+            playing_any |= playing;
+            let position = match active {
+                Some(p) if !finished => p.sink.get_pos(),
+                _ => Duration::ZERO,
+            };
+            let length = *self
+                .sound_lengths
+                .entry(item.path.clone())
+                .or_insert_with(|| sound_length(&item.path));
+            ui.push_id(("ljud", i), |ui| {
+                ui.horizontal(|ui| {
+                    let (icon, label) = if playing {
+                        (Sound::Pause, "Pausa")
+                    } else {
+                        (Sound::Play, "Spela")
+                    };
+                    if sound_button(ui, true, icon, label) {
+                        action = Some((i, if playing { Sound::Pause } else { Sound::Play }, 0.));
+                    }
+                    if sound_button(ui, active.is_some(), Sound::Stop, "Stoppa") {
+                        action = Some((i, Sound::Stop, 0.));
+                    }
+                    if ui
+                        .add_enabled(active.is_some(), egui::Button::new("−10 s").small())
+                        .on_hover_text("Tio sekunder bakåt")
+                        .clicked()
+                    {
+                        let back = position.as_secs_f32() - 10.;
+                        action = Some((i, Sound::Seek, back.max(0.)));
+                    }
+                    let total = length.map_or(0., |l| l.as_secs_f32());
+                    let mut at = position.as_secs_f32().min(total);
+                    let time =
+                        format!("{} / {}", clock(position), length.map_or("–".into(), clock));
+                    ui.spacing_mut().slider_width = (ui.available_width() - 90.).max(40.);
+                    let slider = ui.add_enabled(
+                        total > 0.,
+                        egui::Slider::new(&mut at, 0.0..=total.max(0.01)).show_value(false),
+                    );
+                    if slider.changed() {
+                        action = Some((i, Sound::Seek, at));
+                    }
+                    ui.small(time);
+                });
+                if item.caption != item.name {
+                    ui.small(&item.caption);
+                }
+                ui.small(&item.name);
+            });
+        }
+        if playing_any {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }
+        let Some((i, what, seconds)) = action else {
+            if let Some(note) = &self.sound_note {
+                ui.small(note);
+            }
+            return;
+        };
+        let path = items[i].path.clone();
+        let same = self
+            .player
+            .as_ref()
+            .is_some_and(|p| p.path == path && !p.sink.empty());
+        let result = match what {
+            Sound::Pause => {
+                if let Some(p) = &self.player {
+                    p.sink.pause();
+                }
+                Ok(())
+            }
+            Sound::Stop => {
+                self.player = None;
+                Ok(())
+            }
+            Sound::Play if same => {
+                if let Some(p) = &self.player {
+                    p.sink.play();
+                }
+                Ok(())
+            }
+            Sound::Play => Player::start(&path).map(|p| self.player = Some(p)),
+            Sound::Seek => {
+                let start = if same {
+                    Ok(())
+                } else {
+                    Player::start(&path).map(|p| {
+                        p.sink.pause();
+                        self.player = Some(p);
+                    })
+                };
+                start.and_then(|()| {
+                    let p = self.player.as_ref().unwrap();
+                    p.sink
+                        .try_seek(Duration::from_secs_f32(seconds))
+                        .map_err(|e| format!("Det gick inte att spola. {e}"))
+                })
+            }
+        };
+        self.sound_note = result.err();
+        if let Some(note) = &self.sound_note {
+            ui.small(note);
+        }
+        ui.ctx().request_repaint();
     }
 
     /// The person's documents as links that open in the computer's own program.
@@ -300,8 +431,12 @@ impl Gallery {
         }
         if let Some(i) = open {
             let (path, name) = (items[i].path.clone(), items[i].name.clone());
-            let result = self.readable_copy(&path, &name).and_then(|p| open_document(&p));
-            self.document_note = result.err().map(|e| format!("{name} kunde inte öppnas. {e}"));
+            let result = self
+                .readable_copy(&path, &name)
+                .and_then(|p| open_document(&p));
+            self.document_note = result
+                .err()
+                .map(|e| format!("{name} kunde inte öppnas. {e}"));
         }
         if let Some(i) = save {
             let item = &self.documents[id][i];
@@ -329,7 +464,10 @@ impl Gallery {
     /// Files from a zip archive are unpacked under numbered names. Programs
     /// show the file name as the title, so open a copy with the real name.
     fn readable_copy(&mut self, path: &Path, name: &str) -> std::io::Result<PathBuf> {
-        if path.file_name().is_some_and(|n| n.to_string_lossy() == name) {
+        if path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy() == name)
+        {
             return Ok(path.to_owned());
         }
         if self.opened.is_none() {
@@ -338,7 +476,13 @@ impl Gallery {
         let root = self.opened.as_ref().unwrap().path();
         let name: String = name
             .chars()
-            .map(|c| if matches!(c, '/' | '\\' | ':') { '_' } else { c })
+            .map(|c| {
+                if matches!(c, '/' | '\\' | ':') {
+                    '_'
+                } else {
+                    c
+                }
+            })
             .collect();
         let dir = root.join(
             path.file_stem()
@@ -362,7 +506,7 @@ impl Gallery {
         };
         ui.add_space(8.);
         ui.horizontal(|ui| {
-            ui.label(crate::title("Bilder och ljud", 18.));
+            ui.label(crate::title("Bilder", 18.));
             if items.len() > 1 {
                 if ui.small_button("‹").on_hover_text("Föregående").clicked() {
                     self.index = (self.index + items.len() - 1) % items.len();
@@ -380,13 +524,7 @@ impl Gallery {
             }
         });
         let item = &items[self.index];
-        if extension(&item.path) == "wav" {
-            if ui.button("Spela ljud").clicked()
-                && let Err(e) = open_audio(&item.path)
-            {
-                self.preview = Some(Err(e.to_string()));
-            }
-        } else {
+        {
             if self.preview.is_none()
                 && let Some(i) = self.recent.iter().position(|(p, _)| *p == item.path)
             {
@@ -553,8 +691,8 @@ impl Gallery {
 /// Document types that may be opened in the computer's own program. Programs
 /// and scripts are left out on purpose, since the archive could come from anyone.
 const DOCUMENTS: &[&str] = &[
-    "pdf", "doc", "docx", "odt", "rtf", "txt", "xls", "xlsx", "ods", "ppt", "pptx", "odp",
-    "gif", "bmp", "tif", "tiff", "webp", "heic", "mp3", "m4a", "mp4", "mov",
+    "pdf", "doc", "docx", "odt", "rtf", "txt", "xls", "xlsx", "ods", "ppt", "pptx", "odp", "gif",
+    "bmp", "tif", "tiff", "webp", "heic", "mp3", "m4a", "mp4", "mov",
 ];
 fn open_document(path: &Path) -> std::io::Result<()> {
     let ext = extension(path);
@@ -645,7 +783,11 @@ fn spawn_workers(ctx: &egui::Context) -> ThumbWorkers {
     ThumbWorkers { jobs, done }
 }
 fn read_full_image(path: &Path) -> Option<egui::ColorImage> {
-    let img = image::ImageReader::open(path).ok()?.decode().ok()?.to_rgba8();
+    let img = image::ImageReader::open(path)
+        .ok()?
+        .decode()
+        .ok()?
+        .to_rgba8();
     Some(egui::ColorImage::from_rgba_unmultiplied(
         [img.width() as usize, img.height() as usize],
         img.as_raw(),
@@ -657,7 +799,10 @@ fn load_thumbnail(path: &Path) -> Option<egui::ColorImage> {
     let side = img.width().min(img.height());
     let x = (img.width() - side) / 2;
     let y = (img.height() - side) / 4;
-    let img = img.crop_imm(x, y, side, side).thumbnail(THUMB, THUMB).to_rgba8();
+    let img = img
+        .crop_imm(x, y, side, side)
+        .thumbnail(THUMB, THUMB)
+        .to_rgba8();
     Some(egui::ColorImage::from_rgba_unmultiplied(
         [img.width() as usize, img.height() as usize],
         img.as_raw(),
@@ -680,41 +825,94 @@ fn load_texture(ctx: &egui::Context, path: &Path) -> Result<egui::TextureHandle,
         img.as_raw(),
     );
     // Mipmaps keep the large texture smooth when shown small in the side panel.
-    let options = egui::TextureOptions::LINEAR
-        .with_mipmap_mode(Some(egui::TextureFilter::Linear));
+    let options = egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
     Ok(ctx.load_texture("personbild", data, options))
 }
-#[cfg(windows)]
-fn open_audio(path: &Path) -> std::io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_FILENAME, SND_NODEFAULT};
-    let filename: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    // PlaySound reads a wave file and copies the filename before returning.
-    let ok = unsafe {
-        PlaySoundW(
-            filename.as_ptr(),
-            std::ptr::null_mut(),
-            SND_FILENAME | SND_ASYNC | SND_NODEFAULT,
-        )
-    };
-    if ok == 0 {
-        return Err(std::io::Error::other("Ljudfilen kunde inte spelas upp."));
+/// A sound playing in the app.
+struct Player {
+    path: PathBuf,
+    sink: rodio::Sink,
+    // The sink plays only as long as its output stream lives.
+    _stream: rodio::OutputStream,
+}
+impl Player {
+    fn start(path: &Path) -> Result<Self, String> {
+        let (stream, handle) = rodio::OutputStream::try_default()
+            .map_err(|e| format!("Datorn har ingen ljudutgång. {e}"))?;
+        let sink = rodio::Sink::try_new(&handle).map_err(|e| e.to_string())?;
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let source = rodio::Decoder::new(std::io::BufReader::new(file))
+            .map_err(|e| format!("Ljudfilen kunde inte läsas. {e}"))?;
+        sink.append(source);
+        Ok(Self {
+            path: path.to_owned(),
+            sink,
+            _stream: stream,
+        })
     }
-    Ok(())
 }
-#[cfg(not(windows))]
-fn open_audio(path: &Path) -> std::io::Result<()> {
-    let player = if cfg!(target_os = "macos") {
-        "/usr/bin/afplay"
+fn sound_length(path: &Path) -> Option<std::time::Duration> {
+    use rodio::Source;
+    let file = std::fs::File::open(path).ok()?;
+    rodio::Decoder::new(std::io::BufReader::new(file))
+        .ok()?
+        .total_duration()
+}
+/// `75 s` → `1:15`.
+fn clock(time: std::time::Duration) -> String {
+    let s = time.as_secs();
+    format!("{}:{:02}", s / 60, s % 60)
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Sound {
+    Play,
+    Pause,
+    Stop,
+    Seek,
+}
+fn sound_button(ui: &mut egui::Ui, enabled: bool, icon: Sound, label: &str) -> bool {
+    let response = ui.add_enabled(
+        enabled,
+        egui::Button::new("").min_size(egui::vec2(28., 24.)),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    let color = if enabled {
+        crate::INK
     } else {
-        "aplay"
+        crate::palette::MUTED
     };
-    std::process::Command::new(player)
-        .arg(path)
-        .spawn()
-        .map(|_| ())
+    let c = response.rect.center();
+    let p = ui.painter();
+    match icon {
+        Sound::Play => {
+            let points = vec![
+                c + egui::vec2(-4., -6.),
+                c + egui::vec2(6., 0.),
+                c + egui::vec2(-4., 6.),
+            ];
+            p.add(egui::Shape::convex_polygon(
+                points,
+                color,
+                egui::Stroke::NONE,
+            ));
+        }
+        Sound::Pause => {
+            for dx in [-3.5, 3.5] {
+                let bar =
+                    egui::Rect::from_center_size(c + egui::vec2(dx, 0.), egui::vec2(3.5, 12.));
+                p.rect_filled(bar, 1., color);
+            }
+        }
+        _ => {
+            p.rect_filled(
+                egui::Rect::from_center_size(c, egui::vec2(10., 10.)),
+                1.5,
+                color,
+            );
+        }
+    }
+    response.on_hover_text(label).clicked()
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -726,13 +924,20 @@ mod tests {
         std::fs::write(&numbered, "text").unwrap();
         let mut gallery = Gallery::default();
         gallery.add_gedcom(&db, |relative| {
-            Some(if relative.ends_with("Artikel om Sara.docx") { numbered.clone() } else { dir.path().join(relative) })
+            Some(if relative.ends_with("Artikel om Sara.docx") {
+                numbered.clone()
+            } else {
+                dir.path().join(relative)
+            })
         });
         assert_eq!(gallery.by_person["@A@"].len(), 1);
         // Programs and scripts are never offered.
         let docs = &gallery.documents["@A@"];
         assert_eq!(docs.len(), 1);
-        assert_eq!((docs[0].caption.as_str(), docs[0].name.as_str()), ("Artikeln", "Artikel om Sara.docx"));
+        assert_eq!(
+            (docs[0].caption.as_str(), docs[0].name.as_str()),
+            ("Artikeln", "Artikel om Sara.docx")
+        );
         let (path, name) = (docs[0].path.clone(), docs[0].name.clone());
         let copy = gallery.readable_copy(&path, &name).unwrap();
         assert_eq!(copy.file_name().unwrap(), "Artikel om Sara.docx");
@@ -801,14 +1006,16 @@ mod tests {
         assert_eq!(marriage.sources.len(), 1);
         assert_eq!(db.sources["@S@"], "Testregister");
         let items = &gallery.by_person["@A@"];
-        assert_eq!(items.len(), 2);
+        assert_eq!(items.len(), 1);
         assert_eq!(items[0].caption, "Testportratt");
         let texture = load_texture(&egui::Context::default(), &items[0].path).unwrap();
         // Small pictures keep their size instead of being enlarged.
         assert_eq!(texture.size(), [1, 1]);
-        let partner_items = &gallery.by_person["@B@"];
-        assert_eq!(partner_items.len(), 1);
-        assert_eq!(partner_items[0].path, items[1].path);
-        assert_eq!(std::fs::read(&items[1].path).unwrap(), wav);
+        // Sounds are kept apart from the pictures, and family sounds reach both partners.
+        let sounds = &gallery.sounds["@A@"];
+        assert_eq!(gallery.sounds["@B@"][0].path, sounds[0].path);
+        assert_eq!(std::fs::read(&sounds[0].path).unwrap(), wav);
+        assert!(sound_length(&sounds[0].path).is_some());
+        assert_eq!(clock(std::time::Duration::from_secs(75)), "1:15");
     }
 }
