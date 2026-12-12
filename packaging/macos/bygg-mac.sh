@@ -28,6 +28,19 @@ while (($#)); do
   shift
 done
 
+# Versionen kommer från releasen som paketet hör till, till exempel v1.11.
+release=${tag:-$(gh release view --json tagName --jq .tagName 2>/dev/null || true)}
+case $release in
+  v*) version=${release#v} ;;
+  build-*) version=1.${release#build-} ;;
+  *) version=lokal ;;
+esac
+# Utan uppladdning är det en lokal version byggd efter senaste releasen.
+if ! $upload && [[ $version != lokal ]]; then
+  version="$version+lokal"
+fi
+export GEDCOMPADRE_VERSION=$version
+
 cargo build --release --locked
 
 dist=target/mac-dist
@@ -37,6 +50,10 @@ contents=$app/Contents
 mkdir -p "$contents/MacOS" "$contents/Resources" "$dist/skills"
 install -m 755 target/release/gedcompadre "$contents/MacOS/Gedcompadre"
 cp packaging/macos/Info.plist "$contents/"
+if [[ $version != *lokal ]]; then
+  plutil -replace CFBundleShortVersionString -string "$version" "$contents/Info.plist"
+  plutil -replace CFBundleVersion -string "${version#1.}" "$contents/Info.plist"
+fi
 cp src/icons/Gedcompadre.icns "$contents/Resources/"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
@@ -47,7 +64,7 @@ cp -R skills/gedcompadre "$dist/skills/"
 (cd "$dist" && zip -qr Gedcompadre-macOS-arm64.zip Gedcompadre.app ged disged skills README.md)
 package=$dist/Gedcompadre-macOS-arm64.zip
 unzip -tq "$package"
-echo "Byggde $package"
+echo "Byggde $package (version $version)"
 
 if $install; then
   rm -rf /Applications/Gedcompadre.app
@@ -61,7 +78,6 @@ if $install; then
 fi
 
 if $upload; then
-  tag=${tag:-$(gh release view --json tagName --jq .tagName)}
-  gh release upload "$tag" "$package" --clobber
-  echo "Laddade upp till release $tag"
+  gh release upload "$release" "$package" --clobber
+  echo "Laddade upp version $version till release $release"
 fi

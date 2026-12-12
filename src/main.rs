@@ -781,6 +781,8 @@ impl eframe::App for Explorer {
         }
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
+                ui.small(format!("Gedcompadre {}", gedcompadre::version()));
+                ui.separator();
                 if let Some(file) = &self.file {
                     ui.small(format!(
                         "{} personer  ·  {} familjer",
