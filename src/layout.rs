@@ -317,32 +317,41 @@ impl Layout {
                 // Relatives from the same branch stay together. Centre the
                 // entire generation over the people connecting it to the focus.
                 row.sort_by(|a, b| a.1.total_cmp(&b.1));
-                if !ancestors && !row.is_empty() {
-                    // Each family's children are centred below its line, and
-                    // families that would overlap move apart to the right.
-                    let y = generation as f32 * DY;
-                    let mut next_free = f32::NEG_INFINITY;
-                    let mut i = 0;
-                    while i < row.len() {
-                        let anchor = row[i].1;
-                        let n = row[i..].iter().take_while(|(_, a)| *a == anchor).count();
-                        let start = (anchor - (n - 1) as f32 * DX * 0.5).max(next_free);
-                        for (k, (id, _)) in row[i..i + n].iter().enumerate() {
-                            layout
-                                .positions
-                                .insert((*id).clone(), vec2(start + k as f32 * DX, y));
-                        }
-                        next_free = start + n as f32 * DX;
-                        i += n;
+                // Each family stands centred on the person connecting it:
+                // parents above their child, children below their parents.
+                // Families that would overlap move apart, as little as
+                // possible: pack from the left and from the right and meet
+                // halfway, which keeps the order and the spacing.
+                let y = generation as f32 * DY * if ancestors { -1. } else { 1. };
+                let mut groups: Vec<(f32, usize)> = Vec::new();
+                for (_, anchor) in &row {
+                    match groups.last_mut() {
+                        Some((a, n)) if a == anchor => *n += 1,
+                        _ => groups.push((*anchor, 1)),
                     }
-                } else if !row.is_empty() {
-                    let center = row.iter().map(|(_, x)| *x).sum::<f32>() / row.len() as f32;
-                    let first = center - (row.len() - 1) as f32 * DX * 0.5;
-                    let y = generation as f32 * DY * if ancestors { -1. } else { 1. };
-                    for (i, (id, _)) in row.into_iter().enumerate() {
+                }
+                let wanted: Vec<f32> = groups
+                    .iter()
+                    .map(|&(a, n)| a - (n - 1) as f32 * DX * 0.5)
+                    .collect();
+                let mut from_left = wanted.clone();
+                for i in 1..groups.len() {
+                    let free = from_left[i - 1] + groups[i - 1].1 as f32 * DX;
+                    from_left[i] = from_left[i].max(free);
+                }
+                let mut from_right = wanted;
+                for i in (0..groups.len().saturating_sub(1)).rev() {
+                    let free = from_right[i + 1] - groups[i].1 as f32 * DX;
+                    from_right[i] = from_right[i].min(free);
+                }
+                let mut ids = row.into_iter().map(|(id, _)| id);
+                for (i, &(_, n)) in groups.iter().enumerate() {
+                    let start = (from_left[i] + from_right[i]) * 0.5;
+                    for k in 0..n {
+                        let id = ids.next().unwrap();
                         layout
                             .positions
-                            .insert(id.clone(), vec2(first + i as f32 * DX, y));
+                            .insert(id.clone(), vec2(start + k as f32 * DX, y));
                     }
                 }
                 frontier = next;
