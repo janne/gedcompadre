@@ -1714,6 +1714,14 @@ impl<'a> Export<'a> {
 // ---------------------------------------------------------------------------
 // GEDZIP.
 
+/// File names compared without case, and with "å" the same whether it is
+/// stored as one character or as "a" and a ring, as macOS can do.
+fn file_key(name: &str) -> String {
+    icu_normalizer::ComposingNormalizer::new_nfc()
+        .normalize(name)
+        .to_lowercase()
+}
+
 struct Report {
     packed: usize,
     missing: Vec<String>,
@@ -1727,7 +1735,7 @@ fn write_gedzip(
 ) -> Result<Report> {
     use zip::write::SimpleFileOptions;
     // Look files up by lower-case name: Disgen on Windows ignores case.
-    let wanted: HashMap<String, &String> = files.keys().map(|k| (k.to_lowercase(), k)).collect();
+    let wanted: HashMap<String, &String> = files.keys().map(|k| (file_key(k), k)).collect();
     let tmp = out.with_extension("gdz.tmp");
     let mut zip =
         zip::ZipWriter::new(fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?);
@@ -1746,7 +1754,7 @@ fn write_gedzip(
                 let Some(rest) = name
                     .split_once('/')
                     .filter(|(dir, _)| dir.eq_ignore_ascii_case("DgPic"))
-                    .map(|(_, rest)| rest.to_lowercase())
+                    .map(|(_, rest)| file_key(rest))
                 else {
                     continue;
                 };
@@ -1765,7 +1773,7 @@ fn write_gedzip(
                 .into_iter()
                 .flatten()
                 .flatten()
-                .map(|e| (e.file_name().to_string_lossy().to_lowercase(), e.path()))
+                .map(|e| (file_key(&e.file_name().to_string_lossy()), e.path()))
                 .collect();
             for (lower, key) in &wanted {
                 if let Some(path) = listing.get(lower) {
