@@ -1889,6 +1889,8 @@ mod tests {
             fs::read(folder.join("DgPic").join("Ingeborg 90 år.jpg")).unwrap(),
             b"bild"
         );
+        // "å" stored as "a" and a ring, as macOS can do, still matches.
+        assert_eq!(file_key("Ingeborg 90 A\u{30a}r.JPG"), file_key("ingeborg 90 år.jpg"));
     }
 
     #[test]
