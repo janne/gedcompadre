@@ -89,7 +89,7 @@ impl Document {
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into_owned(),
-                fs::read_to_string(path).map_err(err)?,
+                gedcompadre::archive::decode(fs::read(path).map_err(err)?)?,
             )
         };
         let mut hash = Sha1::new();

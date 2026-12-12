@@ -88,7 +88,7 @@ impl Explorer {
             } else {
                 None
             };
-            app.open(path.clone(), person.as_deref());
+            app.open(path.clone(), person.as_deref().map(|id| (id, "")));
         } else if Path::new("data").is_dir() {
             app.open_folder(Path::new("data"));
         }
@@ -100,7 +100,11 @@ impl Explorer {
             .add_filter("GEDCOM", &["ged", "zip"])
             .pick_file()
         {
-            self.open(path, None);
+            // Stay with the focus person when the new file has the same person,
+            // e.g. a newer export of the same tree.
+            let name = self.db.people.get(&self.selected).map(|p| p.name.clone());
+            let id = self.selected.clone();
+            self.open(path, name.as_ref().map(|name| (id.as_str(), name.as_str())));
         }
     }
     fn open_folder(&mut self, dir: &Path) {
@@ -115,7 +119,9 @@ impl Explorer {
             }
         }
     }
-    fn open(&mut self, path: PathBuf, preferred_person: Option<&str>) -> bool {
+    /// Open an archive. `preferred_person` is an id and name to focus if the
+    /// archive has that person; an empty name accepts any name.
+    fn open(&mut self, path: PathBuf, preferred_person: Option<(&str, &str)>) -> bool {
         let zipped = path
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
@@ -135,8 +141,12 @@ impl Explorer {
                     }
                 }
                 let selected = preferred_person
-                    .filter(|id| db.people.contains_key(*id))
-                    .unwrap_or(&db.home)
+                    .filter(|(id, name)| {
+                        db.people
+                            .get(*id)
+                            .is_some_and(|p| name.is_empty() || p.name == *name)
+                    })
+                    .map_or(db.home.as_str(), |(id, _)| id)
                     .to_owned();
                 *self = Self {
                     layout: layout::Layout::build(&db, &selected),
@@ -890,6 +900,26 @@ mod tests {
         assert_eq!(Explorer::new(Some(other), Some(&storage)).selected, "@A@");
         std::fs::write(path, "0 @A@ INDI").unwrap();
         assert_eq!(Explorer::new(None, Some(&storage)).selected, "@A@");
+    }
+
+    #[test]
+    fn keeps_the_focus_person_when_switching_to_a_similar_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let ged = |name: &str, text: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let tree = "0 HEAD\n1 _HOME @A@\n0 @A@ INDI\n1 NAME Anna\n0 @B@ INDI\n1 NAME Bo\n";
+        let newer = ged("ny.ged", &format!("{tree}0 @C@ INDI\n1 NAME Cia\n"));
+        let unrelated = ged("annan.ged", "0 HEAD\n1 _HOME @A@\n0 @A@ INDI\n1 NAME Ada\n0 @B@ INDI\n1 NAME Ture\n");
+        let mut app = Explorer::new(Some(ged("gammal.ged", tree)), None);
+        app.change_person("@B@".into(), false);
+        assert!(app.open(newer, Some(("@B@", "Bo"))));
+        assert_eq!(app.selected, "@B@");
+        // Another tree that reuses the id for someone else starts at its home person.
+        assert!(app.open(unrelated, Some(("@B@", "Bo"))));
+        assert_eq!(app.selected, "@A@");
     }
 
     #[test]
