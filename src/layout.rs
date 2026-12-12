@@ -3,8 +3,9 @@ use eframe::egui::{Rect, Vec2, vec2};
 use std::collections::{HashMap, HashSet};
 
 pub const CARD: Vec2 = vec2(216., 76.);
-const DX: f32 = 240.;
-const DY: f32 = 132.;
+// Room between the cards, so lines and families are easy to follow.
+const DX: f32 = 256.;
+const DY: f32 = 170.;
 
 // Each step includes the nearer groups as well.
 pub const SIDE_GROUPS: [&str; 5] = [
@@ -52,7 +53,9 @@ struct Link {
 }
 enum Connector {
     Rail(f32),
-    Fork(Vec2, f32),
+    /// Junction, the children's rail and whether the parents meet on a
+    /// straight bar (descendants) rather than slanted lines (ancestors).
+    Fork(Vec2, f32, bool),
 }
 
 pub struct Trace<'a> {
@@ -103,6 +106,12 @@ impl Layout {
         Self::with_side_groups(db, focus, 0)
     }
     pub fn with_side_groups(db: &Archive, focus: &str, depth: usize) -> Self {
+        Self::with_options(db, focus, true, depth)
+    }
+    /// The tree around `focus`. Without `siblings` the focus row holds only
+    /// the focus person and partners; the menu still counts the siblings.
+    pub fn with_options(db: &Archive, focus: &str, siblings: bool, depth: usize) -> Self {
+        let depth = if siblings { depth } else { 0 };
         let mut layout = Self::default();
         let root = &db.people[focus];
         layout.positions.insert(focus.to_owned(), Vec2::ZERO);
@@ -116,6 +125,9 @@ impl Layout {
                 if db.people.contains_key(id) && included.insert(id) {
                     if id != focus {
                         layout.side_counts[0] += 1;
+                        if !siblings {
+                            continue;
+                        }
                         layout.links.insert(
                             id.clone(),
                             Link {
@@ -159,8 +171,11 @@ impl Layout {
                         if id == focus || !db.people.contains_key(id) || !included.insert(id) {
                             continue;
                         }
-                        any = true;
                         layout.side_counts[0] += 1;
+                        if !siblings {
+                            continue;
+                        }
+                        any = true;
                         layout.links.insert(
                             id.clone(),
                             Link {
@@ -183,6 +198,9 @@ impl Layout {
             row.push(&root.id);
         }
         let focus_index = row.iter().position(|id| id.as_str() == focus).unwrap();
+        // Partners stand right next to the focus person, before any younger
+        // siblings, as couples do in most family tree programs.
+        let mut beside = focus_index + 1;
         for fid in &root.households {
             for id in &db.families[fid].adults {
                 if db.people.contains_key(id) && included.insert(id) {
@@ -195,7 +213,8 @@ impl Layout {
                             label: "Partner".into(),
                         },
                     );
-                    row.push(id);
+                    row.insert(beside, id);
+                    beside += 1;
                 }
             }
         }
@@ -267,7 +286,27 @@ impl Layout {
                                         kin: if ancestors { Kin::Parent } else { Kin::Child },
                                     },
                                 );
-                                row.push((id, layout.positions[current].x));
+                                // Children hang below their own family's line:
+                                // just left of the partner when both are shown.
+                                let here = layout.positions[current];
+                                let anchor = if ancestors {
+                                    here.x
+                                } else {
+                                    let couple: Vec<f32> = f
+                                        .adults
+                                        .iter()
+                                        .filter_map(|a| layout.positions.get(a))
+                                        .filter(|p| (p.y - here.y).abs() < 1.)
+                                        .map(|p| p.x)
+                                        .collect();
+                                    if couple.len() > 1 {
+                                        couple.iter().copied().fold(f32::NEG_INFINITY, f32::max)
+                                            - DX * 0.5
+                                    } else {
+                                        here.x
+                                    }
+                                };
+                                row.push((id, anchor));
                             }
                         }
                     }
@@ -278,7 +317,25 @@ impl Layout {
                 // Relatives from the same branch stay together. Centre the
                 // entire generation over the people connecting it to the focus.
                 row.sort_by(|a, b| a.1.total_cmp(&b.1));
-                if !row.is_empty() {
+                if !ancestors && !row.is_empty() {
+                    // Each family's children are centred below its line, and
+                    // families that would overlap move apart to the right.
+                    let y = generation as f32 * DY;
+                    let mut next_free = f32::NEG_INFINITY;
+                    let mut i = 0;
+                    while i < row.len() {
+                        let anchor = row[i].1;
+                        let n = row[i..].iter().take_while(|(_, a)| *a == anchor).count();
+                        let start = (anchor - (n - 1) as f32 * DX * 0.5).max(next_free);
+                        for (k, (id, _)) in row[i..i + n].iter().enumerate() {
+                            layout
+                                .positions
+                                .insert((*id).clone(), vec2(start + k as f32 * DX, y));
+                        }
+                        next_free = start + n as f32 * DX;
+                        i += n;
+                    }
+                } else if !row.is_empty() {
                     let center = row.iter().map(|(_, x)| *x).sum::<f32>() / row.len() as f32;
                     let first = center - (row.len() - 1) as f32 * DX * 0.5;
                     let y = generation as f32 * DY * if ancestors { -1. } else { 1. };
@@ -294,7 +351,9 @@ impl Layout {
         layout.add_stepchildren(db, root, &mut families, &mut visited_families);
         layout.add_side_branches(db, focus, depth, &mut families, &mut visited_families);
         let mut sibling_rails: Vec<(f32, f32, f32)> = Vec::new();
-        for (fid, ancestors) in families {
+        // Bars already drawn below a row, to stack a person's several families.
+        let mut bars: Vec<(f32, Vec<f32>)> = Vec::new();
+        for (fid, _) in families {
             let f = &db.families[fid];
             let known = |ids: &[String]| {
                 ids.iter()
@@ -307,28 +366,75 @@ impl Layout {
                 continue;
             }
             let start = layout.edges.len();
-            if ancestors && !parents.is_empty() && !children.is_empty() {
+            let above = parents.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max)
+                < children.iter().map(|c| c.y).fold(f32::INFINITY, f32::min);
+            // Every family with its parents above its children gets its own
+            // fork from between the parents, for descendants as for ancestors.
+            if !parents.is_empty() && !children.is_empty() && above {
                 // Keep the fork within this parent group's width. A child can
                 // lie far outside it when a generation has many more ancestors.
                 let lowest_parent = parents
                     .iter()
                     .map(|p| p.y)
                     .fold(f32::NEG_INFINITY, f32::max);
-                let junction = vec2(
-                    parents.iter().map(|p| p.x).sum::<f32>() / parents.len() as f32,
-                    lowest_parent + DY * 0.5,
-                );
                 let port = vec2(0., CARD.y * 0.5);
-                for parent in &parents {
-                    layout.edges.push([*parent + port, junction]);
-                }
+                // From the focus row down, each couple meets on a straight bar
+                // with the children's line just left of the partner. A person
+                // with several partners gets a lower bar for each, so the
+                // lines never cross another partner's.
+                let bar = lowest_parent > -1.;
+                let junction = if bar {
+                    let xs: Vec<f32> = parents.iter().map(|p| p.x).collect();
+                    let level = bars
+                        .iter()
+                        .filter(|(row, other)| {
+                            (row - lowest_parent).abs() < 1. && xs.iter().any(|x| other.contains(x))
+                        })
+                        .count();
+                    let y = lowest_parent + port.y + 14. + 10. * level as f32;
+                    let right = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                    // A lone parent who also has a partner's line, such as a
+                    // partner with stepchildren, gets the line a step to the
+                    // right so it does not run into the couple's children.
+                    let x = if xs.len() > 1 {
+                        right - DX * 0.5
+                    } else if level > 0 {
+                        right + DX * 0.5
+                    } else {
+                        right
+                    };
+                    let left = xs.iter().copied().fold(f32::INFINITY, f32::min);
+                    for parent in &parents {
+                        layout.edges.push([*parent + port, vec2(parent.x, y)]);
+                    }
+                    if xs.len() > 1 || x != right {
+                        layout.edges.push([vec2(left, y), vec2(x.max(right), y)]);
+                    }
+                    bars.push((lowest_parent, xs));
+                    vec2(x, y)
+                } else {
+                    let junction = vec2(
+                        parents.iter().map(|p| p.x).sum::<f32>() / parents.len() as f32,
+                        lowest_parent + DY * 0.5,
+                    );
+                    for parent in &parents {
+                        layout.edges.push([*parent + port, junction]);
+                    }
+                    junction
+                };
                 let left = children.iter().map(|p| p.x).fold(junction.x, f32::min);
                 let right = children.iter().map(|p| p.x).fold(junction.x, f32::max);
                 let child_top = children
                     .iter()
                     .map(|p| p.y - port.y)
                     .fold(f32::INFINITY, f32::min);
-                let mut y = (junction.y + child_top) * 0.5;
+                // Below a couple's bar the children's line sits close to the
+                // children, well apart from the parents' lines.
+                let mut y = if bar {
+                    child_top - 16.
+                } else {
+                    (junction.y + child_top) * 0.5
+                };
                 // Overlapping families in the same generation need separate rails.
                 while sibling_rails
                     .iter()
@@ -341,7 +447,7 @@ impl Layout {
                 }
                 layout
                     .connectors
-                    .insert(fid.clone(), Connector::Fork(junction, y));
+                    .insert(fid.clone(), Connector::Fork(junction, y, bar));
                 sibling_rails.push((left, right, y));
                 layout.edges.push([junction, vec2(junction.x, y)]);
                 layout.edges.push([vec2(left, y), vec2(right, y)]);
@@ -418,10 +524,11 @@ impl Layout {
                         if !db.people.contains_key(id) || self.positions.contains_key(id) {
                             continue;
                         }
+                        // Start below the partner's line, half a step to the right.
                         let x = if right.is_finite() {
-                            (right + DX).max(at)
+                            (right + DX).max(at + DX * 0.5)
                         } else {
-                            at
+                            at + DX * 0.5
                         };
                         right = x;
                         self.positions.insert(id.clone(), vec2(x, DY));
@@ -571,10 +678,13 @@ impl Layout {
                     let rail_b = vec2(b.x, y);
                     edges.extend([[a, rail_a], [rail_a, rail_b], [rail_b, b]]);
                 }
-                Connector::Fork(junction, y) => {
+                Connector::Fork(junction, y, bar) => {
                     // In this direction a is the parent and b is the child,
                     // except for a sibling hop where both use the child rail.
-                    if link.kin == Kin::Partner {
+                    if link.kin == Kin::Partner && bar {
+                        let (ra, rb) = (vec2(a.x, junction.y), vec2(b.x, junction.y));
+                        edges.extend([[a + port, ra], [ra, rb], [rb, b + port]]);
+                    } else if link.kin == Kin::Partner {
                         edges.extend([[a + port, junction], [junction, b + port]]);
                     } else if link.kin == Kin::Sibling {
                         let ra = vec2(a.x, y);
@@ -586,7 +696,12 @@ impl Layout {
                         } else {
                             (b, a)
                         };
-                        edges.push([parent + port, junction]);
+                        if bar {
+                            let down = vec2(parent.x, junction.y);
+                            edges.extend([[parent + port, down], [down, junction]]);
+                        } else {
+                            edges.push([parent + port, junction]);
+                        }
 
                         let j = vec2(junction.x, y);
                         let c = vec2(child.x, y);
@@ -755,6 +870,50 @@ mod tests {
         let sibling = Layout::build(&db, "@Sibling@");
         assert!(sibling.positions.contains_key("@Niece@"));
         assert!(!sibling.positions.contains_key("@Partner@"));
+    }
+}
+
+#[cfg(test)]
+mod couple_tests {
+    use super::*;
+
+    fn big_family() -> Archive {
+        crate::archive::parse(
+            "0 @Old@ INDI\n1 FAMC @P@\n0 @Me@ INDI\n1 SEX M\n1 FAMC @P@\n1 FAMS @F@
+0 @Young1@ INDI\n1 FAMC @P@\n0 @Young2@ INDI\n1 FAMC @P@\n0 @Wife@ INDI\n1 SEX F\n1 FAMS @F@
+0 @Kid@ INDI\n1 FAMC @F@\n0 @Dad@ INDI\n1 SEX M\n1 FAMS @P@
+0 @P@ FAM\n1 HUSB @Dad@\n1 CHIL @Old@\n1 CHIL @Me@\n1 CHIL @Young1@\n1 CHIL @Young2@
+0 @F@ FAM\n1 HUSB @Me@\n1 WIFE @Wife@\n1 CHIL @Kid@",
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn the_partner_stands_next_to_the_focus_before_younger_siblings() {
+        let layout = Layout::build(&big_family(), "@Me@");
+        let x = |id: &str| layout.positions[id].x;
+        assert_eq!(x("@Old@"), -DX);
+        assert_eq!(x("@Wife@"), DX);
+        assert!(x("@Young1@") > x("@Wife@") && x("@Young2@") > x("@Young1@"));
+        // The couple's children hang from a fork between the parents.
+        let Some(Connector::Fork(junction, _, true)) = layout.connectors.get("@F@") else {
+            panic!("ingen gaffel för familjen");
+        };
+        assert_eq!(junction.x, (x("@Me@") + x("@Wife@")) / 2.);
+        let trace = layout.trace("@Kid@");
+        assert!(trace.people.contains("@Me@"));
+    }
+
+    #[test]
+    fn siblings_can_be_left_out_but_are_still_counted() {
+        let db = big_family();
+        let layout = Layout::with_options(&db, "@Me@", false, 2);
+        assert_eq!(layout.side_counts[0], 3);
+        for sibling in ["@Old@", "@Young1@", "@Young2@"] {
+            assert!(!layout.positions.contains_key(sibling));
+        }
+        assert_eq!(layout.positions["@Wife@"].x, DX);
+        assert!(layout.positions.contains_key("@Dad@") && layout.positions.contains_key("@Kid@"));
     }
 }
 

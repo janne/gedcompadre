@@ -338,9 +338,7 @@ fn paint_tree(
             }
         }
     };
-    let branch_width = (camera.scale * 1.25).clamp(0.5, 2.);
-    draw(&layout.edges, palette::RULE, branch_width);
-    draw(&highlighted, INK, branch_width);
+    let branch_width = (camera.scale * 1.8).clamp(0.8, 2.6);
     let hover_id = response
         .hover_pos()
         .filter(|_| interactive && !response.dragged())
@@ -353,11 +351,15 @@ fn paint_tree(
                 .map(|(id, _)| id.as_str())
         });
     let trace = hover_id.map(|id| layout.trace(id));
+    // While a path is shown, the other lines step back.
+    let fade = |c: Color32| if trace.is_some() { c.gamma_multiply(0.3) } else { c };
+    draw(&layout.edges, fade(palette::LINE), branch_width);
+    draw(&highlighted, fade(INK), branch_width);
     if let Some(path) = &trace {
         let hover_width = (branch_width + 1.25).max(2.5);
         for (family, range) in &path.families {
             let close = p.origins.iter().chain(&p.households).any(|id| id == family);
-            let color = if close { INK } else { palette::RULE };
+            let color = if close { INK } else { palette::SAGE_EDGE };
             draw(&path.edges[range.clone()], color, hover_width);
         }
         response
