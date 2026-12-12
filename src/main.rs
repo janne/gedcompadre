@@ -42,11 +42,27 @@ fn main() -> eframe::Result {
 }
 const LAST_FILE: &str = "last_gedcom_path";
 const LAST_PERSON: &str = "last_gedcom_person";
+/// A Disgen database being exported in the background.
+struct Loading {
+    source: PathBuf,
+    preferred: Option<(String, String)>,
+    result: std::sync::mpsc::Receiver<Result<Exported, String>>,
+}
+/// The GEDZIP file made from Disgen, kept for Exportera….
+struct Exported {
+    gdz: PathBuf,
+    _dir: tempfile::TempDir,
+}
 #[derive(Default)]
 struct Explorer {
     db: Archive,
+    /// The open file, or Disgen's data folder.
     file: Option<PathBuf>,
     error: Option<String>,
+    /// A short message about what just happened, such as a finished export.
+    notice: Option<String>,
+    loading: Option<Loading>,
+    exported: Option<Exported>,
     query: String,
     hits: Vec<String>,
     hit: usize,
@@ -107,6 +123,112 @@ impl Explorer {
             self.open(path, name.as_ref().map(|name| (id.as_str(), name.as_str())));
         }
     }
+    fn choose_disgen(&mut self) {
+        let Some(dir) = rfd::FileDialog::new()
+            .set_title("Välj Disgens datamapp (den som innehåller Data och DgPic)")
+            .pick_folder()
+        else {
+            return;
+        };
+        if !gedcompadre::disgen::is_folder(&dir) {
+            self.error = Some(
+                "Mappen innehåller inte Disgens databas. Välj Disgens datamapp, den som innehåller mapparna Data och DgPic."
+                    .into(),
+            );
+            return;
+        }
+        let name = self.db.people.get(&self.selected).map(|p| p.name.clone());
+        let id = self.selected.clone();
+        self.open(dir, name.as_ref().map(|name| (id.as_str(), name.as_str())));
+    }
+    /// Export Disgen to a GEDZIP file in the background, then open it.
+    fn open_disgen(&mut self, source: PathBuf, preferred: Option<(&str, &str)>) {
+        let (send, result) = std::sync::mpsc::channel();
+        let input = source.clone();
+        std::thread::spawn(move || {
+            let made = (|| {
+                let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+                let gdz = dir.path().join("Disgen.gdz");
+                gedcompadre::disgen::export(&input, &gdz)?;
+                Ok(Exported { gdz, _dir: dir })
+            })();
+            let _ = send.send(made);
+        });
+        self.error = None;
+        self.notice = None;
+        self.loading = Some(Loading {
+            source,
+            preferred: preferred.map(|(id, name)| (id.to_owned(), name.to_owned())),
+            result,
+        });
+    }
+    fn receive_disgen(&mut self, ctx: &egui::Context) {
+        let Some(loading) = &self.loading else {
+            return;
+        };
+        let made = match loading.result.try_recv() {
+            Ok(made) => made,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                return;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err("Disgen kunde inte läsas.".into())
+            }
+        };
+        let Loading {
+            source, preferred, ..
+        } = self.loading.take().unwrap();
+        match made {
+            Ok(exported) => {
+                let preferred = preferred.as_ref().map(|(i, n)| (i.as_str(), n.as_str()));
+                if self.open(exported.gdz.clone(), preferred) {
+                    self.file = Some(std::path::absolute(&source).unwrap_or(source));
+                    self.exported = Some(exported);
+                }
+            }
+            Err(e) => self.error = Some(format!("Disgen kunde inte läsas. {e}")),
+        }
+    }
+    /// The GEDCOM 7 file that Exportera… copies: the one made from Disgen,
+    /// or the open file when it already is one.
+    fn exportable(&self) -> Option<&Path> {
+        self.exported.as_ref().map(|e| e.gdz.as_path()).or_else(|| {
+            self.file.as_deref().filter(|f| {
+                f.extension().is_some_and(|e| e.eq_ignore_ascii_case("gdz"))
+            })
+        })
+    }
+    fn export(&mut self) {
+        let Some(from) = self.exportable().map(Path::to_owned) else {
+            return;
+        };
+        let stem = self
+            .file
+            .as_deref()
+            .and_then(Path::file_stem)
+            .map_or("Släktarkiv".into(), |s| s.to_string_lossy().into_owned());
+        let name = if self.exported.is_some() {
+            format!("{stem} {}.gdz", chrono::Local::now().format("%Y-%m-%d"))
+        } else {
+            format!("{stem}.gdz")
+        };
+        let Some(dest) = rfd::FileDialog::new()
+            .set_title("Exportera till GEDCOM 7")
+            .set_file_name(&name)
+            .add_filter("GEDCOM 7 (GEDZIP)", &["gdz"])
+            .save_file()
+        else {
+            return;
+        };
+        match std::fs::copy(&from, &dest) {
+            Ok(_) => {
+                self.notice = Some(format!("Exporterade {}", dest.display()));
+                self.error = None;
+            }
+            Err(e) => self.error = Some(format!("Exporten kunde inte sparas. {e}")),
+        }
+    }
     fn open_folder(&mut self, dir: &Path) {
         let candidates = discover(dir);
         if candidates.is_empty() {
@@ -122,6 +244,13 @@ impl Explorer {
     /// Open an archive. `preferred_person` is an id and name to focus if the
     /// archive has that person; an empty name accepts any name.
     fn open(&mut self, path: PathBuf, preferred_person: Option<(&str, &str)>) -> bool {
+        // Disgen's data folder or backup is exported to GEDCOM 7 first.
+        if gedcompadre::disgen::is_folder(&path)
+            || (archive::is_zip(&path) && gedcompadre::disgen::is_backup(&path))
+        {
+            self.open_disgen(path, preferred_person);
+            return true;
+        }
         let zipped = archive::is_zip(&path);
         let opened = if zipped {
             media::Gallery::from_zip(&path)
@@ -586,6 +715,7 @@ impl eframe::App for Explorer {
         }
     }
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.receive_disgen(ctx);
         let mut next = None;
         let mut refocus = None;
         egui::TopBottomPanel::top("huvud")
@@ -610,8 +740,31 @@ impl eframe::App for Explorer {
                     ui.add_space(8.);
                     ui.label(RichText::new("Släktarkiv").color(palette::SELECTED));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Öppna GEDCOM…").clicked() {
+                        let idle = self.loading.is_none();
+                        let exportable = idle && self.exportable().is_some();
+                        if ui
+                            .add_enabled(exportable, egui::Button::new("Exportera…"))
+                            .on_hover_text("Spara som GEDCOM 7 (.gdz) med bilder och dokument")
+                            .on_disabled_hover_text(
+                                "Export till GEDCOM 7 finns för arkiv som öppnats från Disgen eller redan är .gdz.",
+                            )
+                            .clicked()
+                        {
+                            self.export();
+                        }
+                        if ui
+                            .add_enabled(idle, egui::Button::new("Öppna Disgen…"))
+                            .on_hover_text("Läs Disgens datamapp direkt, med radbrytningar och bilder")
+                            .clicked()
+                        {
+                            self.choose_disgen();
+                        }
+                        if ui.add_enabled(idle, egui::Button::new("Öppna GEDCOM…")).clicked() {
                             self.choose_file();
+                        }
+                        if !idle {
+                            ui.label(RichText::new("Läser Disgen…").color(palette::SELECTED));
+                            ui.add(egui::Spinner::new().color(palette::SELECTED));
                         }
                     });
                 });
@@ -635,10 +788,19 @@ impl eframe::App for Explorer {
                         self.db.families.len()
                     ));
                     ui.separator();
-                    ui.small(file.file_name().unwrap_or_default().to_string_lossy())
-                        .on_hover_text(file.display().to_string());
+                    let name = file.file_name().unwrap_or_default().to_string_lossy();
+                    let name = if self.exported.is_some() {
+                        format!("Disgen: {name}")
+                    } else {
+                        name.into_owned()
+                    };
+                    ui.small(name).on_hover_text(file.display().to_string());
                 } else {
                     ui.small("Ingen fil öppen");
+                }
+                if let Some(notice) = &self.notice {
+                    ui.separator();
+                    ui.small(notice);
                 }
             });
         });
@@ -703,8 +865,14 @@ impl eframe::App for Explorer {
             .show(ctx, |ui| {
                 if self.file.is_none() {
                     egui::Frame::NONE.inner_margin(20).show(ui, |ui| {
+                        if self.loading.is_some() {
+                            heading(ui, "Läser Disgen…");
+                            ui.label("Det tar några sekunder för en stor databas.");
+                            ui.add(egui::Spinner::new());
+                            return;
+                        }
                         heading(ui, "Öppna ett släktarkiv");
-                        ui.label("Välj en GEDCOM-fil eller en zipfil med en GEDCOM-export.");
+                        ui.label("Välj en GEDCOM-fil eller en zipfil med en GEDCOM-export med Öppna GEDCOM…, eller Disgens datamapp med Öppna Disgen….");
                     });
                     return;
                 }

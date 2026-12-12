@@ -4,7 +4,7 @@ En svensk släktutforskare för macOS, Windows och Linux. Appen läser GEDCOM-fi
 
 ## Öppna ett släktarkiv
 
-Klicka på **Öppna GEDCOM…** och välj din export. Om du använder Disgen behöver du först exportera släktträdet till GEDCOM.
+Klicka på **Öppna GEDCOM…** och välj din export, eller på **Öppna Disgen…** och välj Disgens datamapp (den som innehåller mapparna `Data` och `DgPic`). Med Öppna Disgen… läser appen Disgens databas direkt, med notisernas radbrytningar, bilder och dokument, och utan att något ändras i Disgen. En säkerhetskopia från Disgen (`DG2025_….zip`) kan du öppna med Öppna GEDCOM…. Med **Exportera…** sparar du det som är öppet från Disgen som en GEDCOM 7-fil (`.gdz`) med bilder och dokument, som andra program och Gedcompadre kan öppna. Export finns ännu inte för filer i GEDCOM 5.
 
 - **Zipfil** – öppna exempelvis `Ged.zip` direkt i appen. Det är en vanlig zipfil med exakt en `.ged`-fil i UTF-8, ANSEL eller ANSI. UTF-8 rekommenderas, eftersom ANSEL och ANSI saknar en del tecken, till exempel litauiska č och ė. Bilder och ljud är valfria. Om `Släktträd.ged` hänvisar till `bilder/porträtt.jpg` lägger du mappen `bilder` bredvid GEDCOM-filen i arkivet och behåller bildens filnamn.
 - **Fristående eller uppackad GEDCOM-fil** – välj `.ged`-filen. Behåll bilder och ljud på de relativa sökvägar som anges i exporten.
@@ -21,7 +21,7 @@ Packa upp `Gedcompadre-Linux-x64.zip` och kör `./Gedcompadre` från den uppacka
 
 Disgens egen GEDCOM-export tar bort radbrytningarna i notiserna och skriver `*` i stället för tecken som č och ė i ANSEL. Den hoppar också över en del uppgifter, till exempel flaggor, platsregistret, att-göra-listan och familjer utan föräldrar. Kommandoradsverktyget `disged` läser i stället Disgens databas direkt och skriver en GEDZIP-fil (`.gdz`) med GEDCOM 7 och alla bilder och dokument som personerna hänvisar till. Gedcompadre och `ged` öppnar filen direkt.
 
-Gör först en säkerhetskopia i Disgen och kör sedan, i PowerShell på Windows:
+Samma export gör du i appen med **Öppna Disgen…** och **Exportera…**. Från kommandoraden gör du först en säkerhetskopia i Disgen och kör sedan, i PowerShell på Windows:
 
 ```
 .\disged.exe "DG2025_Min datamapp_20261119_1214.zip"
