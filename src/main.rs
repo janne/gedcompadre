@@ -92,6 +92,10 @@ struct Explorer {
     transition: Option<tree::Transition>,
     back: Vec<String>,
     forward: Vec<String>,
+    /// The person the search last showed. While the tree still stands on
+    /// that person, the next hit replaces it in the history, so typing an
+    /// ID letter by letter leaves one step back to where the search began.
+    search_shown: Option<String>,
 }
 impl Explorer {
     fn new(argument: Option<PathBuf>, storage: Option<&dyn eframe::Storage>) -> Self {
@@ -481,7 +485,13 @@ impl Explorer {
     fn show_hit(&mut self) {
         if let Some(id) = self.hits.get(self.hit).cloned() {
             // Show the hit the same way as the Fokusera button.
-            self.change_person(id, true);
+            if self.search_shown.as_ref() == Some(&self.selected) && self.selected != id {
+                self.forward.clear();
+                self.navigate(id.clone(), true);
+            } else {
+                self.change_person(id.clone(), true);
+            }
+            self.search_shown = Some(id);
         }
     }
     fn search_field(&mut self, ui: &mut Ui) {
@@ -619,6 +629,7 @@ impl Explorer {
             });
             if outside {
                 self.list_open = false;
+                self.search_shown = None;
             }
         }
         if changed {
@@ -634,10 +645,13 @@ impl Explorer {
             self.show_hit();
         }
         if pick.is_some() || done {
+            // The next search starts a new step in the history.
+            self.search_shown = None;
             self.list_open = false;
             ui.memory_mut(|m| m.surrender_focus(field));
         }
         if clear {
+            self.search_shown = None;
             self.query.clear();
             self.hits.clear();
             self.list_open = false;
@@ -1126,6 +1140,31 @@ mod tests {
         assert_eq!(Explorer::new(Some(other), Some(&storage)).selected, "@A@");
         std::fs::write(path, "0 @A@ INDI").unwrap();
         assert_eq!(Explorer::new(None, Some(&storage)).selected, "@A@");
+    }
+
+    #[test]
+    fn typing_a_search_leaves_one_step_back_to_where_it_began() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.ged");
+        std::fs::write(
+            &path,
+            "0 HEAD\n1 _HOME @I1@\n0 @I1@ INDI\n1 NAME Start\n\
+             0 @I6@ INDI\n1 NAME Sex\n0 @I60@ INDI\n1 NAME Sextio\n\
+             0 @I607@ INDI\n1 NAME Sexhundra\n",
+        )
+        .unwrap();
+        let mut app = Explorer::new(Some(path), None);
+        for query in ["I6", "I60", "I607"] {
+            app.query = query.into();
+            app.run_search();
+            assert_eq!(app.selected, format!("@{query}@"));
+        }
+        assert_eq!(app.back, ["@I1@"]);
+        // A new search after the list was put away is a step of its own.
+        app.search_shown = None;
+        app.query = "I60".into();
+        app.run_search();
+        assert_eq!(app.back, ["@I1@", "@I607@"]);
     }
 
     #[test]
