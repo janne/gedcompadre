@@ -52,6 +52,9 @@ struct Loading {
 struct Exported {
     gdz: PathBuf,
     _dir: tempfile::TempDir,
+    packed: usize,
+    /// Files Disgen refers to that were not found in DgPic.
+    missing: Vec<String>,
 }
 #[derive(Default)]
 struct Explorer {
@@ -61,6 +64,8 @@ struct Explorer {
     error: Option<String>,
     /// A short message about what just happened, such as a finished export.
     notice: Option<String>,
+    /// More about the notice, shown on hover.
+    notice_detail: Option<String>,
     loading: Option<Loading>,
     exported: Option<Exported>,
     query: String,
@@ -151,13 +156,19 @@ impl Explorer {
             let made = (|| {
                 let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
                 let gdz = dir.path().join("Disgen.gdz");
-                gedcompadre::disgen::export(&input, &gdz)?;
-                Ok(Exported { gdz, _dir: dir })
+                let summary = gedcompadre::disgen::export(&input, &gdz)?;
+                Ok(Exported {
+                    gdz,
+                    _dir: dir,
+                    packed: summary.packed,
+                    missing: summary.missing,
+                })
             })();
             let _ = send.send(made);
         });
         self.error = None;
         self.notice = None;
+        self.notice_detail = None;
         self.loading = Some(Loading {
             source,
             preferred: preferred.map(|(id, name)| (id.to_owned(), name.to_owned())),
@@ -186,6 +197,20 @@ impl Explorer {
                 let preferred = preferred.as_ref().map(|(i, n)| (i.as_str(), n.as_str()));
                 if self.open(exported.gdz.clone(), preferred) {
                     self.file = Some(std::path::absolute(&source).unwrap_or(source));
+                    // Tell how many pictures and files came along, and which are missing.
+                    let found = format!("{} bilder och filer från DgPic", exported.packed);
+                    if exported.missing.is_empty() {
+                        self.notice = Some(found);
+                    } else {
+                        self.notice = Some(format!(
+                            "{found}, {} saknas",
+                            exported.missing.len()
+                        ));
+                        self.notice_detail = Some(format!(
+                            "Saknas i DgPic:\n{}",
+                            exported.missing.join("\n")
+                        ));
+                    }
                     self.exported = Some(exported);
                 }
             }
@@ -226,6 +251,7 @@ impl Explorer {
         match std::fs::copy(&from, &dest) {
             Ok(_) => {
                 self.notice = Some(format!("Exporterade {}", dest.display()));
+                self.notice_detail = None;
                 self.error = None;
             }
             Err(e) => self.error = Some(format!("Exporten kunde inte sparas. {e}")),
@@ -805,7 +831,10 @@ impl eframe::App for Explorer {
                 }
                 if let Some(notice) = &self.notice {
                     ui.separator();
-                    ui.small(notice);
+                    let label = ui.small(notice);
+                    if let Some(detail) = &self.notice_detail {
+                        label.on_hover_text(detail);
+                    }
                 }
             });
         });

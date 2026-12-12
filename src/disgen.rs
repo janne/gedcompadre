@@ -1592,8 +1592,8 @@ impl<'a> Export<'a> {
         let m = &d.media[&id];
         let path = m.path.replace('\\', "/");
         let packed = if m.local {
-            let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
-            self.files.insert(name.clone(), path.clone());
+            let name = in_dgpic(&path);
+            self.files.insert(name.clone(), name.clone());
             name
         } else {
             path.clone()
@@ -1659,7 +1659,7 @@ impl<'a> Export<'a> {
         let file = if web {
             target.clone()
         } else {
-            let name = target.rsplit('/').next().unwrap_or(&target).to_owned();
+            let name = in_dgpic(&target);
             self.files.insert(name.clone(), name.clone());
             file_uri(&name)
         };
@@ -1713,6 +1713,24 @@ impl<'a> Export<'a> {
 
 // ---------------------------------------------------------------------------
 // GEDZIP.
+
+/// Where a file Disgen refers to lies inside DgPic, kept with its subfolders
+/// (`Album/Porträtt.jpg`) so files with the same name in different folders
+/// stay apart. A full path into some DgPic folder keeps the part after it;
+/// any other full path only its file name.
+fn in_dgpic(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    let lower = path.to_lowercase();
+    if let Some(at) = lower.rfind("/dgpic/") {
+        return path[at + "/dgpic/".len()..].to_owned();
+    }
+    let absolute = path.starts_with('/') || path.get(1..2) == Some(":");
+    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+    if absolute || parts.iter().any(|p| *p == "..") {
+        return parts.last().copied().unwrap_or_default().to_owned();
+    }
+    parts.join("/")
+}
 
 /// File names compared without case, and with "å" the same whether it is
 /// stored as one character or as "a" and a ring, as macOS can do.
@@ -1769,12 +1787,21 @@ fn write_gedzip(
             }
         }
         MediaStore::Dir(dir) => {
-            let listing: HashMap<String, PathBuf> = fs::read_dir(dir)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|e| (file_key(&e.file_name().to_string_lossy()), e.path()))
-                .collect();
+            // Every file in DgPic and its subfolders, by its path inside DgPic.
+            let mut listing: HashMap<String, PathBuf> = HashMap::new();
+            let mut folders = vec![(dir.clone(), String::new())];
+            while let Some((folder, prefix)) = folders.pop() {
+                for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+                    let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
+                    match entry.file_type() {
+                        Ok(t) if t.is_dir() => folders.push((entry.path(), format!("{name}/"))),
+                        Ok(t) if t.is_file() => {
+                            listing.insert(file_key(&name), entry.path());
+                        }
+                        _ => {}
+                    }
+                }
+            }
             for (lower, key) in &wanted {
                 if let Some(path) = listing.get(lower) {
                     zip.start_file(key.as_str(), stored).map_err(err)?;
@@ -1891,6 +1918,61 @@ mod tests {
         );
         // "å" stored as "a" and a ring, as macOS can do, still matches.
         assert_eq!(file_key("Ingeborg 90 A\u{30a}r.JPG"), file_key("ingeborg 90 år.jpg"));
+    }
+
+    #[test]
+    fn keeps_pictures_in_subfolders_of_dgpic_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Datamapp");
+        std::fs::create_dir_all(folder.join("Data")).unwrap();
+        for sub in ["Album", "Släkt"] {
+            std::fs::create_dir_all(folder.join("DgPic").join(sub)).unwrap();
+            std::fs::write(folder.join("DgPic").join(sub).join("Porträtt.jpg"), sub).unwrap();
+        }
+        let c = Connection::open(folder.join("Data").join("disgen.db")).unwrap();
+        fill(&c);
+        // Two people's pictures share a name in different folders; a third is missing.
+        c.execute_batch(
+            "update Multimedia set Path = 'Album\\Porträtt.jpg' where NoteId = 103;
+             insert into Persons values (11, 3, '', 1, 0, 0, 0);
+             insert into Notes values (104, 11, 0, 22, 0, '', '', '', '', 0),
+                                      (105, 11, 1, 22, 0, '', '', '', '', 0);
+             insert into Multimedia values
+               (104, 0, 1, 'Släkt\\Porträtt.jpg', '', '', 0, 0, 0, ''),
+               (105, 0, 1, 'Släkt\\Borta.jpg', '', '', 0, 0, 0, '');",
+        )
+        .unwrap();
+        drop(c);
+        assert_eq!(in_dgpic("C:\\Users\\j\\Disgen\\DgPic\\Album\\Bild.jpg"), "Album/Bild.jpg");
+        assert_eq!(in_dgpic("C:\\Annat\\Bild.jpg"), "Bild.jpg");
+        assert_eq!(in_dgpic("../Bild.jpg"), "Bild.jpg");
+
+        let check = |summary: Summary, out: &Path| {
+            assert_eq!(summary.packed, 2);
+            assert_eq!(summary.missing, ["Släkt/Borta.jpg"]);
+            let (mut zip, _, db) = crate::archive::open_zip(out).unwrap();
+            assert_eq!(db.people["@I02@"].media[0].file, "Album/Porträtt.jpg");
+            assert_eq!(db.people["@I03@"].media[0].file, "Släkt/Porträtt.jpg");
+            let mut text = String::new();
+            zip.by_name("Släkt/Porträtt.jpg").unwrap().read_to_string(&mut text).unwrap();
+            assert_eq!(text, "Släkt");
+        };
+        let out = dir.path().join("mapp.gdz");
+        check(export(&folder, &out).unwrap(), &out);
+
+        // The same from a backup, where the folders are inside the zip file.
+        let backup = dir.path().join("DG2025_Datamapp.zip");
+        let mut zip = zip::ZipWriter::new(fs::File::create(&backup).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("Data/disgen.db", options).unwrap();
+        zip.write_all(&fs::read(folder.join("Data").join("disgen.db")).unwrap()).unwrap();
+        for sub in ["Album", "Släkt"] {
+            zip.start_file(format!("DgPic/{sub}/Porträtt.jpg"), options).unwrap();
+            zip.write_all(sub.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        let out = dir.path().join("kopia.gdz");
+        check(export(&backup, &out).unwrap(), &out);
     }
 
     #[test]
