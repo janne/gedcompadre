@@ -941,7 +941,6 @@ impl eframe::App for Explorer {
                             .selected_text(selected)
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(&mut choice, (true, 0), "Inga syskon");
-                                ui.label("Visa släktingar till och med");
                                 for depth in 0..layout::SIDE_GROUPS.len() {
                                     ui.selectable_value(
                                         &mut choice,
