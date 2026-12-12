@@ -633,7 +633,17 @@ impl Layout {
                 .family_edges
                 .insert(fork.family.clone(), start..layout.edges.len());
         }
-        for (fid, other) in twins {
+        // A family can borrow from one that itself borrows, so follow the
+        // chain until a family with its own line.
+        let borrowed: HashMap<&String, &String> = twins.into_iter().collect();
+        for &fid in borrowed.keys() {
+            let mut other = borrowed[fid];
+            for _ in 0..borrowed.len() {
+                match borrowed.get(other) {
+                    Some(&next) => other = next,
+                    None => break,
+                }
+            }
             if let Some(&connector) = layout.connectors.get(other) {
                 layout.connectors.insert(fid.clone(), connector);
             }
@@ -1200,6 +1210,25 @@ mod couple_tests {
         assert!(!layout.family_edges.contains_key("@Copy@"));
         assert!(layout.trace("@Wife@").people.contains("@Me@"));
         assert!(layout.trace("@Kid@").people.contains("@Me@"));
+    }
+
+    #[test]
+    fn a_family_inside_a_shared_lone_parent_family_gets_the_shared_line() {
+        // C fits inside B, and B shares A's line, so C must reach A's line.
+        let db = crate::archive::parse(
+            "0 @Me@ INDI\n1 FAMS @A@\n1 FAMS @B@\n1 FAMS @C@\n\
+             0 @X@ INDI\n1 FAMC @A@\n0 @Y@ INDI\n1 FAMC @B@\n\
+             0 @K@ INDI\n1 FAMC @C@\n1 FAMC @B@\n\
+             0 @A@ FAM\n1 WIFE @Me@\n1 CHIL @X@\n\
+             0 @B@ FAM\n1 WIFE @Me@\n1 CHIL @Y@\n1 CHIL @K@\n\
+             0 @C@ FAM\n1 WIFE @Me@\n1 CHIL @K@\n",
+        )
+        .unwrap();
+        let layout = Layout::build(&db, "@Me@");
+        for fid in ["@A@", "@B@", "@C@"] {
+            assert!(layout.connectors.contains_key(fid), "{fid} saknar linje");
+        }
+        assert!(layout.trace("@K@").people.contains("@Me@"));
     }
 
     #[test]
