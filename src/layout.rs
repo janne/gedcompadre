@@ -51,6 +51,7 @@ struct Link {
     kin: Kin,
     label: String,
 }
+#[derive(Clone, Copy)]
 enum Connector {
     Rail(f32),
     /// Junction, the children's rail and whether the parents meet on a
@@ -353,8 +354,35 @@ impl Layout {
         let mut sibling_rails: Vec<(f32, f32, f32)> = Vec::new();
         // Bars already drawn below a row, to stack a person's several families.
         let mut bars: Vec<(f32, Vec<f32>)> = Vec::new();
+        // The same couple can have several families, for example after a
+        // merge. A family without children in the tree then draws no line of
+        // its own between them and follows the couple's other family.
+        fn shown<'a>(ids: &'a [String], layout: &Layout) -> Vec<&'a String> {
+            let mut ids: Vec<&String> = ids
+                .iter()
+                .filter(|id| layout.positions.contains_key(*id))
+                .collect();
+            ids.sort();
+            ids
+        }
+        let childless =
+            |fid: &String, layout: &Layout| shown(&db.families[fid].children, layout).is_empty();
+        families.sort_by_key(|(fid, _)| childless(fid, &layout));
+        let mut couples: HashMap<Vec<&String>, &String> = HashMap::new();
+        let mut twins = Vec::new();
         for (fid, _) in families {
             let f = &db.families[fid];
+            let adults = shown(&f.adults, &layout);
+            if adults.len() > 1 {
+                if let Some(&other) = couples.get(&adults) {
+                    if childless(fid, &layout) {
+                        twins.push((fid, other));
+                        continue;
+                    }
+                } else {
+                    couples.insert(adults, fid);
+                }
+            }
             let known = |ids: &[String]| {
                 ids.iter()
                     .filter_map(|id| layout.positions.get(id).copied())
@@ -472,6 +500,11 @@ impl Layout {
             layout
                 .family_edges
                 .insert(fid.clone(), start..layout.edges.len());
+        }
+        for (fid, other) in twins {
+            if let Some(&connector) = layout.connectors.get(other) {
+                layout.connectors.insert(fid.clone(), connector);
+            }
         }
         let mut bounds = Rect::NOTHING;
         for pos in layout.positions.values() {
@@ -902,6 +935,22 @@ mod couple_tests {
         assert_eq!(junction.x, (x("@Me@") + x("@Wife@")) / 2.);
         let trace = layout.trace("@Kid@");
         assert!(trace.people.contains("@Me@"));
+    }
+
+    #[test]
+    fn a_couples_second_childless_family_draws_no_extra_line() {
+        let db = crate::archive::parse(
+            "0 @Me@ INDI\n1 FAMS @Copy@\n1 FAMS @F@\n0 @Wife@ INDI\n1 FAMS @Copy@\n1 FAMS @F@\n\
+             0 @Kid@ INDI\n1 FAMC @F@\n\
+             0 @F@ FAM\n1 HUSB @Me@\n1 WIFE @Wife@\n1 CHIL @Kid@\n\
+             0 @Copy@ FAM\n1 HUSB @Me@\n1 WIFE @Wife@\n",
+        )
+        .unwrap();
+        let layout = Layout::build(&db, "@Me@");
+        assert!(layout.family_edges.contains_key("@F@"));
+        assert!(!layout.family_edges.contains_key("@Copy@"));
+        assert!(layout.trace("@Wife@").people.contains("@Me@"));
+        assert!(layout.trace("@Kid@").people.contains("@Me@"));
     }
 
     #[test]
