@@ -54,9 +54,18 @@ struct Link {
 #[derive(Clone, Copy)]
 enum Connector {
     Rail(f32),
-    /// Junction, the children's rail and whether the parents meet on a
-    /// straight bar (descendants) rather than slanted lines (ancestors).
-    Fork(Vec2, f32, bool),
+    /// Junction, the children's rail and how the parents meet.
+    Fork(Vec2, f32, Meet),
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Meet {
+    /// Slanted lines down to the junction (ancestors).
+    Slant,
+    /// A straight bar below the cards (several partners, lone parents).
+    Bar,
+    /// A line straight between two cards side by side, with the children's
+    /// line from the middle of the gap.
+    Side,
 }
 
 pub struct Trace<'a> {
@@ -411,7 +420,29 @@ impl Layout {
                 // with several partners gets a lower bar for each, so the
                 // lines never cross another partner's.
                 let bar = lowest_parent > -1.;
-                let junction = if bar {
+                let xs: Vec<f32> = parents.iter().map(|p| p.x).collect();
+                // Partners standing side by side share one line between the
+                // cards, so the couple adds no line of its own below them.
+                let side = bar
+                    && parents.len() == 2
+                    && (parents[0].y - parents[1].y).abs() < 1.
+                    && ((xs[0] - xs[1]).abs() - DX).abs() < 1.;
+                let meet = if side {
+                    Meet::Side
+                } else if bar {
+                    Meet::Bar
+                } else {
+                    Meet::Slant
+                };
+                let junction = if side {
+                    let left = xs[0].min(xs[1]);
+                    let y = parents[0].y;
+                    layout.edges.push([
+                        vec2(left + CARD.x * 0.5, y),
+                        vec2(left + DX - CARD.x * 0.5, y),
+                    ]);
+                    vec2(left + DX * 0.5, y)
+                } else if bar {
                     let xs: Vec<f32> = parents.iter().map(|p| p.x).collect();
                     let level = bars
                         .iter()
@@ -475,7 +506,7 @@ impl Layout {
                 }
                 layout
                     .connectors
-                    .insert(fid.clone(), Connector::Fork(junction, y, bar));
+                    .insert(fid.clone(), Connector::Fork(junction, y, meet));
                 sibling_rails.push((left, right, y));
                 layout.edges.push([junction, vec2(junction.x, y)]);
                 layout.edges.push([vec2(left, y), vec2(right, y)]);
@@ -711,10 +742,14 @@ impl Layout {
                     let rail_b = vec2(b.x, y);
                     edges.extend([[a, rail_a], [rail_a, rail_b], [rail_b, b]]);
                 }
-                Connector::Fork(junction, y, bar) => {
+                Connector::Fork(junction, y, meet) => {
+                    let side = vec2(CARD.x * 0.5, 0.);
                     // In this direction a is the parent and b is the child,
                     // except for a sibling hop where both use the child rail.
-                    if link.kin == Kin::Partner && bar {
+                    if link.kin == Kin::Partner && meet == Meet::Side {
+                        let (l, r) = if a.x < b.x { (a, b) } else { (b, a) };
+                        edges.push([l + side, r - side]);
+                    } else if link.kin == Kin::Partner && meet == Meet::Bar {
                         let (ra, rb) = (vec2(a.x, junction.y), vec2(b.x, junction.y));
                         edges.extend([[a + port, ra], [ra, rb], [rb, b + port]]);
                     } else if link.kin == Kin::Partner {
@@ -729,7 +764,14 @@ impl Layout {
                         } else {
                             (b, a)
                         };
-                        if bar {
+                        if meet == Meet::Side {
+                            let edge = if parent.x < junction.x {
+                                parent + side
+                            } else {
+                                parent - side
+                            };
+                            edges.push([edge, junction]);
+                        } else if meet == Meet::Bar {
                             let down = vec2(parent.x, junction.y);
                             edges.extend([[parent + port, down], [down, junction]]);
                         } else {
@@ -929,7 +971,7 @@ mod couple_tests {
         assert_eq!(x("@Wife@"), DX);
         assert!(x("@Young1@") > x("@Wife@") && x("@Young2@") > x("@Young1@"));
         // The couple's children hang from a fork between the parents.
-        let Some(Connector::Fork(junction, _, true)) = layout.connectors.get("@F@") else {
+        let Some(Connector::Fork(junction, _, Meet::Side)) = layout.connectors.get("@F@") else {
             panic!("ingen gaffel för familjen");
         };
         assert_eq!(junction.x, (x("@Me@") + x("@Wife@")) / 2.);
