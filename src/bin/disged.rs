@@ -16,6 +16,10 @@ DISGEN. Disgens filer ändras aldrig.
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "-V" || a == "--version") {
+        println!("disged {}", gedcompadre::version());
+        return ExitCode::SUCCESS;
+    }
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
         print!("{HELP}");
         return if args.is_empty() {

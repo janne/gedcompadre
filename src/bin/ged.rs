@@ -189,6 +189,10 @@ fn run() -> Result<(), String> {
             println!("{HELP}");
             return Ok(());
         }
+        if arg == "--version" || arg == "-V" {
+            println!("ged {}", gedcompadre::version());
+            return Ok(());
+        }
         if arg == "--json" {
             as_json = true;
             continue;

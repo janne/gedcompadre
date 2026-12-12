@@ -9,7 +9,29 @@ on:
 permissions:
   contents: read
 
+# Bygg en sak i taget på main, så att två byggen aldrig får samma version.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  version:
+    name: Bestäm version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+    steps:
+      # Nästa version är 1.N, där N är ett mer än den senaste releasen
+      # (taggarna v1.N, och build-N från tiden före versionsnummer).
+      - id: next
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          last=$(gh api "repos/$GH_REPO/tags" --paginate --jq '.[].name' |
+            sed -nE 's/^(build-|v1\.)([0-9]+)$/\2/p' | sort -n | tail -1)
+          echo "version=1.$(( ${last:-0} + 1 ))" >> "$GITHUB_OUTPUT"
+
   test:
     name: Rust-tester
     runs-on: ubuntu-22.04
@@ -23,7 +45,9 @@ jobs:
 
   build:
     name: Bygg ${{ matrix.package }}
-    needs: test
+    needs: [test, version]
+    env:
+      GEDCOMPADRE_VERSION: ${{ needs.version.outputs.version }}
     strategy:
       fail-fast: false
       matrix:
@@ -92,7 +116,7 @@ jobs:
 
   release:
     name: Publicera release
-    needs: build
+    needs: [build, version]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
@@ -111,7 +135,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          tag="build-$GITHUB_RUN_NUMBER"
+          version="${{ needs.version.outputs.version }}"
+          tag="v$version"
           packages=(dist/Gedcompadre-{Linux-x64,Windows-x64}.zip)
           for package in "${packages[@]}"; do
             unzip -tq "$package"
@@ -120,7 +145,7 @@ jobs:
             if [[ "$draft" == false ]]; then exit 0; fi
           else
             gh release create "$tag" --draft --target "$GITHUB_SHA" \
-              --title "Gedcompadre · bygge $GITHUB_RUN_NUMBER" --generate-notes
+              --title "Gedcompadre $version" --generate-notes
           fi
           gh release upload "$tag" "${packages[@]}" --clobber
           gh release edit "$tag" --draft=false

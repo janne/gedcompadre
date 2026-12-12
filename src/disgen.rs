@@ -1032,7 +1032,7 @@ impl<'a> Export<'a> {
             );
         }
         g.raw(1, "SOUR", "DISGED");
-        g.raw(2, "VERS", env!("CARGO_PKG_VERSION"));
+        g.raw(2, "VERS", crate::version());
         g.raw(2, "NAME", "disged (Gedcompadre)");
         let now = chrono::Local::now();
         g.raw(
