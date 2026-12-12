@@ -97,7 +97,7 @@ impl Explorer {
     fn choose_file(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
             .set_title("Välj din GEDCOM-fil")
-            .add_filter("GEDCOM", &["ged", "zip"])
+            .add_filter("GEDCOM", &["ged", "zip", "gdz"])
             .pick_file()
         {
             // Stay with the focus person when the new file has the same person,
@@ -122,9 +122,7 @@ impl Explorer {
     /// Open an archive. `preferred_person` is an id and name to focus if the
     /// archive has that person; an empty name accepts any name.
     fn open(&mut self, path: PathBuf, preferred_person: Option<(&str, &str)>) -> bool {
-        let zipped = path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
+        let zipped = archive::is_zip(&path);
         let opened = if zipped {
             media::Gallery::from_zip(&path)
         } else {

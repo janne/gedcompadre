@@ -17,6 +17,20 @@ På personkortet kan du bläddra bland JPEG- och PNG-bilder, läsa bildtexter oc
 
 Packa upp `Gedcompadre-Linux-x64.zip` och kör `./Gedcompadre` från den uppackade mappen. Versionen är byggd för x86-64 med Debian 12 som bas och stöder X11 och Wayland. För WAV-uppspelning används `aplay` (paketet `alsa-utils` på Debian).
 
+## Exportera från Disgen med disged
+
+Disgens egen GEDCOM-export tar bort radbrytningarna i notiserna och skriver `*` i stället för tecken som č och ė i ANSEL. Den hoppar också över en del uppgifter, till exempel flaggor, platsregistret, att-göra-listan och familjer utan föräldrar. Kommandoradsverktyget `disged` läser i stället Disgens databas direkt och skriver en GEDZIP-fil (`.gdz`) med GEDCOM 7 och alla bilder och dokument som personerna hänvisar till. Gedcompadre och `ged` öppnar filen direkt.
+
+Gör först en säkerhetskopia i Disgen och kör sedan, i PowerShell på Windows:
+
+```
+.\disged.exe "DG2025_Min datamapp_20261119_1214.zip"
+```
+
+På Mac eller Linux skriver du `./disged` i stället. Du kan också ange Disgens datamapp (den som innehåller `Data` och `DgPic`) eller filen `disgen.db`. Filen skrivs i aktuell mapp, eller där du anger med `--out Släkt.gdz`. Disgens filer läses bara och ändras aldrig.
+
+Allt som har en motsvarighet i GEDCOM 7 skrivs med standardtaggar. Resten, som flaggor, platsregistret, källgrupper och markeringar om att två personer inte är dubbletter, skrivs med egna taggar som beskrivs i [docs/disged.md](https://github.com/janne/gedcompadre/blob/main/docs/disged.md). `disged` är byggt för databasen i Disgen 2025.
+
 ## Tidslinje och källor
 
 Personkortet visar exportens livshändelser i datumordning. Vigslar, skilsmässor och andra familjehändelser visas på båda parternas tidslinjer. Även inflyttningar, utflyttningar och yrken visas när de finns registrerade. Öppna **Textnotiser** för att läsa personens och familjens anteckningar. Under **Källhänvisningar** visas källtext eller källans titel tillsammans med eventuell sidhänvisning och citat.
