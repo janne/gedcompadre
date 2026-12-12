@@ -517,9 +517,7 @@ impl Archive {
         let bytes = fs::read(path).map_err(|_| {
             "Filen kunde inte läsas. Kontrollera sökväg och behörighet.".to_string()
         })?;
-        let input = std::str::from_utf8(&bytes)
-            .map_err(|_| "Filen behöver vara en GEDCOM-export i UTF-8.".to_string())?;
-        parse(input)
+        parse(&decode(bytes)?)
     }
 }
 pub fn open_zip(path: &Path) -> Result<(zip::ZipArchive<fs::File>, String, Archive), String> {
@@ -547,17 +545,157 @@ pub fn read_zip_document(
         );
     }
     drop(documents);
-    let mut input = String::new();
+    let mut bytes = Vec::new();
     const MAX_GED: u64 = 512 << 20;
     zip.by_name(&name)
         .map_err(|e| e.to_string())?
         .take(MAX_GED + 1)
-        .read_to_string(&mut input)
-        .map_err(|_| "GEDCOM-filen kunde inte läsas som UTF-8.")?;
-    if input.len() as u64 > MAX_GED {
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("GEDCOM-filen kunde inte läsas. {e}"))?;
+    if bytes.len() as u64 > MAX_GED {
         return Err("GEDCOM-filen är för stor.".into());
     }
-    Ok((zip, name, input))
+    Ok((zip, name, decode(bytes)?))
+}
+
+/// Read a GEDCOM file as text. Besides UTF-8, Disgen can export ANSEL (the
+/// GEDCOM 5.5 standard) and ANSI (Windows-1252). Those are converted to
+/// UTF-8 and the header's `CHAR` line says so, so that saved files stay
+/// consistent.
+pub fn decode(bytes: Vec<u8>) -> Result<String, String> {
+    let head = &bytes[..bytes.len().min(8192)];
+    let charset = String::from_utf8_lossy(head)
+        .lines()
+        .take_while(|l| !l.trim_start().starts_with("0 @"))
+        .find_map(|l| l.trim().strip_prefix("1 CHAR ").map(|c| c.trim().to_uppercase()))
+        .unwrap_or_default();
+    let text = match charset.as_str() {
+        "ANSEL" => from_ansel(&bytes),
+        "ANSI" | "WINDOWS-1252" | "CP1252" | "ISO-8859-1" | "LATIN1" => {
+            bytes.iter().map(|&b| cp1252(b)).collect()
+        }
+        _ => {
+            return String::from_utf8(bytes).map_err(|_| {
+                "GEDCOM-filen kunde inte läsas. Exportera den i UTF-8, ANSEL eller ANSI.".into()
+            });
+        }
+    };
+    Ok(text.replacen(&format!("1 CHAR {charset}"), "1 CHAR UTF-8", 1))
+}
+
+/// ANSEL puts diacritics before the letter they belong to; Unicode after it.
+fn from_ansel(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    let mut marks = Vec::new();
+    for &b in bytes {
+        if let Some(mark) = ansel_mark(b) {
+            marks.push(mark);
+            continue;
+        }
+        let c = match b {
+            0x00..=0x7f => b as char,
+            // A dotless i carrying an accent is how some programs write "í".
+            0xb8 if !marks.is_empty() => 'i',
+            _ => ansel_char(b),
+        };
+        out.push(c);
+        out.extend(marks.drain(..));
+    }
+    out.extend(marks);
+    icu_normalizer::ComposingNormalizer::new_nfc()
+        .normalize(&out)
+        .into_owned()
+}
+fn ansel_mark(b: u8) -> Option<char> {
+    let c = match b {
+        0xe0 => '\u{309}',
+        0xe1 => '\u{300}',
+        0xe2 => '\u{301}',
+        0xe3 => '\u{302}',
+        0xe4 => '\u{303}',
+        0xe5 => '\u{304}',
+        0xe6 => '\u{306}',
+        0xe7 => '\u{307}',
+        0xe8 => '\u{308}',
+        0xe9 => '\u{30c}',
+        0xea => '\u{30a}',
+        0xeb => '\u{fe20}',
+        0xec => '\u{fe21}',
+        0xed => '\u{315}',
+        0xee => '\u{30b}',
+        0xef => '\u{310}',
+        0xf0 => '\u{327}',
+        0xf1 => '\u{328}',
+        0xf2 => '\u{323}',
+        0xf3 => '\u{324}',
+        0xf4 => '\u{325}',
+        0xf5 => '\u{333}',
+        0xf6 => '\u{332}',
+        0xf7 => '\u{326}',
+        0xf8 => '\u{31c}',
+        0xf9 => '\u{32e}',
+        0xfa => '\u{fe22}',
+        0xfb => '\u{fe23}',
+        0xfe => '\u{313}',
+        _ => return None,
+    };
+    Some(c)
+}
+fn ansel_char(b: u8) -> char {
+    match b {
+        0xa1 => 'Ł',
+        0xa2 => 'Ø',
+        0xa3 => 'Đ',
+        0xa4 => 'Þ',
+        0xa5 => 'Æ',
+        0xa6 => 'Œ',
+        0xa7 => 'ʹ',
+        0xa8 => '·',
+        0xa9 => '♭',
+        0xaa => '®',
+        0xab => '±',
+        0xac => 'Ơ',
+        0xad => 'Ư',
+        0xae => 'ʼ',
+        0xb0 => 'ʻ',
+        0xb1 => 'ł',
+        0xb2 => 'ø',
+        0xb3 => 'đ',
+        0xb4 => 'þ',
+        0xb5 => 'æ',
+        0xb6 => 'œ',
+        0xb7 => 'ʺ',
+        0xb8 => 'ı',
+        0xb9 => '£',
+        0xba => 'ð',
+        0xbc => 'ơ',
+        0xbd => 'ư',
+        0xbe => '□',
+        0xbf => '■',
+        0xc0 => '°',
+        0xc1 => 'ℓ',
+        0xc2 => '℗',
+        0xc3 => '©',
+        0xc4 => '♯',
+        0xc5 => '¿',
+        0xc6 => '¡',
+        0xc7 | 0xcf => 'ß',
+        0xc8 => '€',
+        0xcd => 'e',
+        0xce => 'o',
+        _ => '\u{fffd}',
+    }
+}
+fn cp1252(b: u8) -> char {
+    const HIGH: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž',
+        '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ',
+        '\u{9d}', 'ž', 'Ÿ',
+    ];
+    match b {
+        0x80..=0x9f => HIGH[(b - 0x80) as usize],
+        _ => b as char,
+    }
 }
 pub fn discover(dir: &Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
@@ -616,5 +754,28 @@ mod age_tests {
             label("10 JAN 1871", "1 DEAT\n2 DATE 18 JAN 1921"),
             "1871–1921 · 50 år"
         );
+    }
+}
+#[cfg(test)]
+mod charset_tests {
+    use super::*;
+
+    #[test]
+    fn reads_ansel_and_ansi_exports_as_utf8() {
+        let mut ansel = b"0 HEAD\r\n1 CHAR ANSEL\r\n0 @I1@ INDI\r\n1 NAME ".to_vec();
+        // "Åsa Öhrström" with "Ås" from ring + A, "ö" from diaeresis + o,
+        // plus ß, ø and an accented dotless i.
+        ansel.extend(b"\xeaAsa /\xe8Ohrstr\xe8om/\r\n1 NOTE Stra\xcfe, K\xb2ge, Mar\xe2\xb8a\r\n0 TRLR");
+        let text = decode(ansel).unwrap();
+        assert!(text.contains("1 CHAR UTF-8"));
+        let db = parse(&text).unwrap();
+        assert_eq!(db.people["@I1@"].name, "Åsa Öhrström");
+        assert!(text.contains("Straße, Køge, María"));
+
+        let ansi = b"0 HEAD\n1 CHAR ANSI\n0 @I1@ INDI\n1 NAME \xc5sa /\xd6hrstr\xf6m/ \x96 \x80\n0 TRLR".to_vec();
+        let text = decode(ansi).unwrap();
+        assert!(text.contains("1 CHAR UTF-8") && text.contains("Åsa /Öhrström/ – €"));
+
+        assert!(decode(b"0 HEAD\n1 CHAR UTF-8\n\xff".to_vec()).is_err());
     }
 }
