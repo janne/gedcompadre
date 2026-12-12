@@ -47,6 +47,11 @@ impl Default for ImageView {
 #[derive(Default)]
 pub struct Gallery {
     by_person: HashMap<String, Vec<Item>>,
+    /// Documents such as PDF and Word files, opened in the computer's own program.
+    documents: HashMap<String, Vec<Item>>,
+    /// Copies of documents under their own names, made when they are opened.
+    opened: Option<tempfile::TempDir>,
+    document_note: Option<String>,
     portraits: HashMap<String, PathBuf>,
     thumbs: HashMap<String, Thumb>,
     workers: Option<ThumbWorkers>,
@@ -104,12 +109,19 @@ impl Gallery {
                         c,
                         std::path::Component::Normal(_) | std::path::Component::CurDir
                     )
-                }) || !matches!(extension(relative).as_str(), "jpg" | "jpeg" | "png" | "wav")
-                {
+                }) {
                     continue;
                 }
+                let ext = extension(relative);
+                let shelf = if matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "wav") {
+                    &mut self.by_person
+                } else if DOCUMENTS.contains(&ext.as_str()) {
+                    &mut self.documents
+                } else {
+                    continue;
+                };
                 if let Some(path) = resolve(relative) {
-                    let items = self.by_person.entry(person.id.clone()).or_default();
+                    let items = shelf.entry(person.id.clone()).or_default();
                     if !items.iter().any(|i| {
                         i.path == path
                             && (reference.title.is_empty() || i.caption == reference.title)
@@ -166,7 +178,10 @@ impl Gallery {
             let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
             let key = entry.name().to_lowercase();
             let ext = extension(Path::new(&key));
-            if !wanted.contains(&key) || !matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "wav") {
+            if !wanted.contains(&key)
+                || !(matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "wav")
+                    || DOCUMENTS.contains(&ext.as_str()))
+            {
                 continue;
             }
             // Only our own numeric filenames are ever written to disk.
@@ -249,7 +264,97 @@ impl Gallery {
             self.index = 0;
             self.preview = None;
             self.enlarged = false;
+            self.document_note = None;
         }
+        self.show_pictures(ui, id);
+        self.show_documents(ui, id);
+    }
+
+    /// The person's documents as links that open in the computer's own program.
+    fn show_documents(&mut self, ui: &mut egui::Ui, id: &str) {
+        let Some(items) = self.documents.get(id) else {
+            return;
+        };
+        ui.add_space(8.);
+        ui.label(crate::title("Dokument", 18.));
+        let mut open = None;
+        let mut save = None;
+        for (i, item) in items.iter().enumerate() {
+            ui.push_id(("dokument", i), |ui| {
+                ui.horizontal(|ui| {
+                    if ui
+                        .link(&item.caption)
+                        .on_hover_text(format!("Öppna {}", item.name))
+                        .clicked()
+                    {
+                        open = Some(i);
+                    }
+                    if ui.small_button("Spara…").clicked() {
+                        save = Some(i);
+                    }
+                });
+                if item.caption != item.name {
+                    ui.small(&item.name);
+                }
+            });
+        }
+        if let Some(i) = open {
+            let (path, name) = (items[i].path.clone(), items[i].name.clone());
+            let result = self.readable_copy(&path, &name).and_then(|p| open_document(&p));
+            self.document_note = result.err().map(|e| format!("{name} kunde inte öppnas. {e}"));
+        }
+        if let Some(i) = save {
+            let item = &self.documents[id][i];
+            let ext = extension(&item.path);
+            if let Some(dest) = rfd::FileDialog::new()
+                .set_title("Spara dokument")
+                .set_file_name(&item.name)
+                .add_filter("Dokument", &[ext.as_str()])
+                .save_file()
+            {
+                self.document_note = Some(match std::fs::copy(&item.path, &dest) {
+                    Ok(_) => format!(
+                        "Sparad som {}",
+                        dest.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                    Err(e) => format!("Dokumentet kunde inte sparas. {e}"),
+                });
+            }
+        }
+        if let Some(note) = &self.document_note {
+            ui.small(note);
+        }
+    }
+
+    /// Files from a zip archive are unpacked under numbered names. Programs
+    /// show the file name as the title, so open a copy with the real name.
+    fn readable_copy(&mut self, path: &Path, name: &str) -> std::io::Result<PathBuf> {
+        if path.file_name().is_some_and(|n| n.to_string_lossy() == name) {
+            return Ok(path.to_owned());
+        }
+        if self.opened.is_none() {
+            self.opened = Some(tempfile::tempdir()?);
+        }
+        let root = self.opened.as_ref().unwrap().path();
+        let name: String = name
+            .chars()
+            .map(|c| if matches!(c, '/' | '\\' | ':') { '_' } else { c })
+            .collect();
+        let dir = root.join(
+            path.file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .as_ref(),
+        );
+        std::fs::create_dir_all(&dir)?;
+        let copy = dir.join(name);
+        if !copy.exists() {
+            std::fs::copy(path, &copy)?;
+        }
+        Ok(copy)
+    }
+
+    fn show_pictures(&mut self, ui: &mut egui::Ui, id: &str) {
         let mut export = false;
         let mut copy = false;
         let Some(items) = self.by_person.get(id) else {
@@ -445,6 +550,26 @@ impl Gallery {
         });
     }
 }
+/// Document types that may be opened in the computer's own program. Programs
+/// and scripts are left out on purpose, since the archive could come from anyone.
+const DOCUMENTS: &[&str] = &[
+    "pdf", "doc", "docx", "odt", "rtf", "txt", "xls", "xlsx", "ods", "ppt", "pptx", "odp",
+    "gif", "bmp", "tif", "tiff", "webp", "heic", "mp3", "m4a", "mp4", "mov",
+];
+fn open_document(path: &Path) -> std::io::Result<()> {
+    let ext = extension(path);
+    if !DOCUMENTS.contains(&ext.as_str()) {
+        return Err(std::io::Error::other("Filtypen öppnas inte."));
+    }
+    let mut command = if cfg!(target_os = "macos") {
+        std::process::Command::new("/usr/bin/open")
+    } else if cfg!(windows) {
+        std::process::Command::new("explorer.exe")
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    command.arg(path).spawn().map(|_| ())
+}
 fn extension(path: &Path) -> String {
     path.extension()
         .unwrap_or_default()
@@ -593,6 +718,27 @@ fn open_audio(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn documents_are_listed_apart_and_open_under_their_own_name() {
+        let db = crate::archive::parse("0 @A@ INDI\n1 OBJE\n2 FILE bild.jpg\n1 OBJE\n2 FILE Artikel om Sara.docx\n2 TITL Artikeln\n1 OBJE\n2 FILE skript.bat").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let numbered = dir.path().join("7.docx");
+        std::fs::write(&numbered, "text").unwrap();
+        let mut gallery = Gallery::default();
+        gallery.add_gedcom(&db, |relative| {
+            Some(if relative.ends_with("Artikel om Sara.docx") { numbered.clone() } else { dir.path().join(relative) })
+        });
+        assert_eq!(gallery.by_person["@A@"].len(), 1);
+        // Programs and scripts are never offered.
+        let docs = &gallery.documents["@A@"];
+        assert_eq!(docs.len(), 1);
+        assert_eq!((docs[0].caption.as_str(), docs[0].name.as_str()), ("Artikeln", "Artikel om Sara.docx"));
+        let (path, name) = (docs[0].path.clone(), docs[0].name.clone());
+        let copy = gallery.readable_copy(&path, &name).unwrap();
+        assert_eq!(copy.file_name().unwrap(), "Artikel om Sara.docx");
+        assert_eq!(std::fs::read_to_string(copy).unwrap(), "text");
+        assert!(open_document(&dir.path().join("skript.bat")).is_err());
+    }
     #[test]
     fn portraits_prefer_marked_own_pictures_and_are_square() {
         let db = crate::archive::parse("0 @A@ INDI\n1 OBJE\n2 FILE ljud.wav\n1 OBJE\n2 FILE forsta.jpg\n1 OBJE\n2 FILE bast.png\n2 _PRIM Y\n1 FAMS @F@\n0 @B@ INDI\n1 FAMS @F@\n0 @C@ INDI\n1 OBJE\n2 FILE ../utanfor.jpg\n0 @F@ FAM\n1 HUSB @A@\n1 WIFE @B@\n1 OBJE\n2 FILE brollop.jpg").unwrap();
