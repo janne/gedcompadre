@@ -79,6 +79,8 @@ struct Explorer {
     list_offset: f32,
     layout: layout::Layout,
     side_depth: usize,
+    /// "Inga syskon" in the menu: the focus row without siblings.
+    hide_siblings: bool,
     gallery: media::Gallery,
     timeline: timeline::Timeline,
     camera: tree::Camera,
@@ -319,7 +321,8 @@ impl Explorer {
             target.focus();
         }
         self.chosen = id.clone();
-        let layout = layout::Layout::with_side_groups(&self.db, &id, self.side_depth);
+        let layout =
+            layout::Layout::with_options(&self.db, &id, !self.hide_siblings, self.side_depth);
         let old = std::mem::replace(&mut self.layout, layout);
         let previous = std::mem::replace(&mut self.selected, id);
         if old.positions.contains_key(&previous) {
@@ -893,28 +896,38 @@ impl eframe::App for Explorer {
                             self.navigate(id, false);
                         }
                         ui.separator();
-                        let previous = self.side_depth;
+                        let previous = (self.hide_siblings, self.side_depth);
                         let counts = &self.layout.side_counts;
                         let group_label = |depth: usize| {
                             format!("{} ({})", layout::SIDE_GROUPS[depth], counts[depth])
                         };
+                        let selected = if self.hide_siblings {
+                            "Inga syskon".to_owned()
+                        } else {
+                            group_label(self.side_depth)
+                        };
+                        // The menu picks (hide siblings, depth) as one value.
+                        let mut choice = previous;
                         egui::ComboBox::from_id_salt("sidogrenar")
-                            .selected_text(group_label(self.side_depth))
+                            .selected_text(selected)
                             .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut choice, (true, 0), "Inga syskon");
                                 ui.label("Visa släktingar till och med");
                                 for depth in 0..layout::SIDE_GROUPS.len() {
                                     ui.selectable_value(
-                                        &mut self.side_depth,
-                                        depth,
+                                        &mut choice,
+                                        (false, depth),
                                         group_label(depth),
                                     );
                                 }
                             });
-                        if self.side_depth != previous {
+                        if choice != previous {
+                            (self.hide_siblings, self.side_depth) = choice;
                             self.transition = None;
-                            self.layout = layout::Layout::with_side_groups(
+                            self.layout = layout::Layout::with_options(
                                 &self.db,
                                 &self.selected,
+                                !self.hide_siblings,
                                 self.side_depth,
                             );
                         }

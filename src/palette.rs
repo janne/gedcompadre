@@ -8,6 +8,8 @@ pub const SAGE: Color32 = Color32::from_rgb(227, 235, 223);
 pub const SELECTED: Color32 = Color32::from_rgb(200, 217, 198);
 pub const SAGE_EDGE: Color32 = Color32::from_rgb(131, 151, 130);
 pub const RULE: Color32 = Color32::from_rgb(197, 203, 190);
+/// Lines between relatives in the tree, a little darker than RULE.
+pub const LINE: Color32 = Color32::from_rgb(158, 170, 154);
 pub const GRID: Color32 = Color32::from_rgb(217, 214, 200);
 // Faint tints of SAGE and ROSE for people outside the close family.
 pub const SAGE_TINT: Color32 = Color32::from_rgb(242, 244, 236);
