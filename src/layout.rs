@@ -359,7 +359,21 @@ impl Layout {
         }
         layout.add_stepchildren(db, root, &mut families, &mut visited_families);
         layout.add_side_branches(db, focus, depth, &mut families, &mut visited_families);
-        let mut sibling_rails: Vec<(f32, f32, f32)> = Vec::new();
+        // Forks are planned first and their rails placed together, so the
+        // rails between two rows spread evenly instead of bunching up.
+        struct Fork<'a> {
+            family: &'a String,
+            head: Vec<[Vec2; 2]>,
+            junction: Vec2,
+            bar: bool,
+            children: Vec<Vec2>,
+            left: f32,
+            right: f32,
+            child_top: f32,
+            rail: f32,
+        }
+        let port = vec2(0., CARD.y * 0.5);
+        let mut forks: Vec<Fork> = Vec::new();
         // Bars already drawn below a row, to stack a person's several families.
         let mut bars: Vec<(f32, Vec<f32>)> = Vec::new();
         for (fid, _) in families {
@@ -374,97 +388,11 @@ impl Layout {
             if parents.len() + children.len() < 2 {
                 continue;
             }
-            let start = layout.edges.len();
             let above = parents.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max)
                 < children.iter().map(|c| c.y).fold(f32::INFINITY, f32::min);
-            // Every family with its parents above its children gets its own
-            // fork from between the parents, for descendants as for ancestors.
-            if !parents.is_empty() && !children.is_empty() && above {
-                // Keep the fork within this parent group's width. A child can
-                // lie far outside it when a generation has many more ancestors.
-                let lowest_parent = parents
-                    .iter()
-                    .map(|p| p.y)
-                    .fold(f32::NEG_INFINITY, f32::max);
-                let port = vec2(0., CARD.y * 0.5);
-                // From the focus row down, each couple meets on a straight bar
-                // with the children's line just left of the partner. A person
-                // with several partners gets a lower bar for each, so the
-                // lines never cross another partner's.
-                let bar = lowest_parent > -1.;
-                let junction = if bar {
-                    let xs: Vec<f32> = parents.iter().map(|p| p.x).collect();
-                    let level = bars
-                        .iter()
-                        .filter(|(row, other)| {
-                            (row - lowest_parent).abs() < 1. && xs.iter().any(|x| other.contains(x))
-                        })
-                        .count();
-                    let y = lowest_parent + port.y + 14. + 10. * level as f32;
-                    let right = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-                    // A lone parent who also has a partner's line, such as a
-                    // partner with stepchildren, gets the line a step to the
-                    // right so it does not run into the couple's children.
-                    let x = if xs.len() > 1 {
-                        right - DX * 0.5
-                    } else if level > 0 {
-                        right + DX * 0.5
-                    } else {
-                        right
-                    };
-                    let left = xs.iter().copied().fold(f32::INFINITY, f32::min);
-                    for parent in &parents {
-                        layout.edges.push([*parent + port, vec2(parent.x, y)]);
-                    }
-                    if xs.len() > 1 || x != right {
-                        layout.edges.push([vec2(left, y), vec2(x.max(right), y)]);
-                    }
-                    bars.push((lowest_parent, xs));
-                    vec2(x, y)
-                } else {
-                    let junction = vec2(
-                        parents.iter().map(|p| p.x).sum::<f32>() / parents.len() as f32,
-                        lowest_parent + DY * 0.5,
-                    );
-                    for parent in &parents {
-                        layout.edges.push([*parent + port, junction]);
-                    }
-                    junction
-                };
-                let left = children.iter().map(|p| p.x).fold(junction.x, f32::min);
-                let right = children.iter().map(|p| p.x).fold(junction.x, f32::max);
-                let child_top = children
-                    .iter()
-                    .map(|p| p.y - port.y)
-                    .fold(f32::INFINITY, f32::min);
-                // Below a couple's bar the children's line sits close to the
-                // children, well apart from the parents' lines.
-                let mut y = if bar {
-                    child_top - 16.
-                } else {
-                    (junction.y + child_top) * 0.5
-                };
-                // Overlapping families in the same generation need separate rails.
-                while sibling_rails
-                    .iter()
-                    .any(|&(l, r, h)| left <= r && l <= right && (y - h).abs() < 0.1)
-                {
-                    y = (y + child_top) * 0.5;
-                    if (y - child_top).abs() < 0.5 {
-                        break;
-                    }
-                }
-                layout
-                    .connectors
-                    .insert(fid.clone(), Connector::Fork(junction, y, bar));
-                sibling_rails.push((left, right, y));
-                layout.edges.push([junction, vec2(junction.x, y)]);
-                layout.edges.push([vec2(left, y), vec2(right, y)]);
-                for child in &children {
-                    layout.edges.push([vec2(child.x, y), *child - port]);
-                }
-                layout.ancestor_junctions.push(junction);
-            } else {
+            if parents.is_empty() || children.is_empty() || !above {
+                // Relatives without a drawn parent above share a plain rail.
+                let start = layout.edges.len();
                 let y = parents
                     .first()
                     .map_or_else(|| children[0].y - DY * 0.5, |p| p.y + DY * 0.5);
@@ -477,10 +405,134 @@ impl Layout {
                     layout.edges.push([*pos, vec2(pos.x, y)]);
                 }
                 layout.edges.push([vec2(left, y), vec2(right, y)]);
+                layout
+                    .family_edges
+                    .insert(fid.clone(), start..layout.edges.len());
+                continue;
             }
+            let lowest_parent = parents
+                .iter()
+                .map(|p| p.y)
+                .fold(f32::NEG_INFINITY, f32::max);
+            let mut head = Vec::new();
+            // From the focus row down, each couple meets on a straight bar
+            // with the children's line just left of the partner. A person
+            // with several partners gets a lower bar for each, so the lines
+            // never cross another partner's. Ancestors meet in a V just below
+            // the parents, leaving the rest of the gap for the rails.
+            let bar = lowest_parent > -1.;
+            let junction = if bar {
+                let xs: Vec<f32> = parents.iter().map(|p| p.x).collect();
+                let level = bars
+                    .iter()
+                    .filter(|(row, other)| {
+                        (row - lowest_parent).abs() < 1. && xs.iter().any(|x| other.contains(x))
+                    })
+                    .count();
+                let y = lowest_parent + port.y + 14. + 10. * level as f32;
+                let right = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                // A lone parent who also has a partner's line, such as a
+                // partner with stepchildren, gets the line a step to the
+                // right so it does not run into the couple's children.
+                let x = if xs.len() > 1 {
+                    right - DX * 0.5
+                } else if level > 0 {
+                    right + DX * 0.5
+                } else {
+                    right
+                };
+                let left = xs.iter().copied().fold(f32::INFINITY, f32::min);
+                for parent in &parents {
+                    head.push([*parent + port, vec2(parent.x, y)]);
+                }
+                if xs.len() > 1 || x != right {
+                    head.push([vec2(left, y), vec2(x.max(right), y)]);
+                }
+                bars.push((lowest_parent, xs));
+                vec2(x, y)
+            } else {
+                let junction = vec2(
+                    parents.iter().map(|p| p.x).sum::<f32>() / parents.len() as f32,
+                    lowest_parent + port.y + 22.,
+                );
+                for parent in &parents {
+                    head.push([*parent + port, junction]);
+                }
+                junction
+            };
+            let left = children.iter().map(|p| p.x).fold(junction.x, f32::min);
+            let right = children.iter().map(|p| p.x).fold(junction.x, f32::max);
+            let child_top = children
+                .iter()
+                .map(|p| p.y - port.y)
+                .fold(f32::INFINITY, f32::min);
+            forks.push(Fork {
+                family: fid,
+                head,
+                junction,
+                bar,
+                children,
+                left,
+                right,
+                child_top,
+                rail: child_top - 10.,
+            });
+        }
+        // Rails between the same two rows: families whose rails overlap get
+        // separate tracks, and the tracks spread evenly over the free space
+        // between the lowest junction and the children.
+        let mut gaps: HashMap<i32, Vec<usize>> = HashMap::new();
+        for (i, fork) in forks.iter().enumerate() {
+            if fork.right - fork.left > 1. {
+                gaps.entry(fork.child_top.round() as i32).or_default().push(i);
+            }
+        }
+        for members in gaps.values_mut() {
+            members.sort_by(|&a, &b| forks[a].left.total_cmp(&forks[b].left));
+            let mut track_ends: Vec<f32> = Vec::new();
+            let mut tracks = Vec::with_capacity(members.len());
+            for &i in members.iter() {
+                let (l, r) = (forks[i].left, forks[i].right);
+                let track = track_ends.iter().position(|&end| end + 24. < l);
+                let track = track.unwrap_or_else(|| {
+                    track_ends.push(f32::NEG_INFINITY);
+                    track_ends.len() - 1
+                });
+                track_ends[track] = r;
+                tracks.push(track);
+            }
+            let top = members
+                .iter()
+                .map(|&i| forks[i].junction.y)
+                .fold(f32::NEG_INFINITY, f32::max)
+                + 6.;
+            let bottom = forks[members[0]].child_top - 8.;
+            let step = (bottom - top) / (track_ends.len() + 1) as f32;
+            for (&i, &track) in members.iter().zip(&tracks) {
+                forks[i].rail = top + step * (track + 1) as f32;
+            }
+        }
+        for fork in forks {
+            let start = layout.edges.len();
+            let y = fork.rail;
+            layout.edges.extend(fork.head);
+            layout.edges.push([fork.junction, vec2(fork.junction.x, y)]);
+            if fork.right - fork.left > 1. {
+                layout
+                    .edges
+                    .push([vec2(fork.left, y), vec2(fork.right, y)]);
+            }
+            for child in &fork.children {
+                layout.edges.push([vec2(child.x, y), *child - port]);
+            }
+            layout.ancestor_junctions.push(fork.junction);
+            layout.connectors.insert(
+                fork.family.clone(),
+                Connector::Fork(fork.junction, y, fork.bar),
+            );
             layout
                 .family_edges
-                .insert(fid.clone(), start..layout.edges.len());
+                .insert(fork.family.clone(), start..layout.edges.len());
         }
         let mut bounds = Rect::NOTHING;
         for pos in layout.positions.values() {
