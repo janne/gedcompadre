@@ -30,6 +30,9 @@ pub struct Layout {
     pub bounds: Option<Rect>,
     links: HashMap<String, Link>,
     connectors: HashMap<String, Connector>,
+    /// Faint lines from a family member who stands on the wrong row for the
+    /// family's fork, keyed by family and person, ending at the junction.
+    strays: HashMap<(String, String), Vec<[Vec2; 2]>>,
 }
 
 /// A step with the arrow keys between cards.
@@ -75,6 +78,86 @@ pub struct Trace<'a> {
     pub people: HashSet<&'a str>,
     pub edges: Vec<[Vec2; 2]>,
     pub families: Vec<(&'a str, std::ops::Range<usize>)>,
+}
+
+/// A line from a family member on the wrong row to the family's junction:
+/// out of the card into the gap between the rows, sideways to a column that
+/// is clear of cards, along it to the junction's height and in to the
+/// junction. It keeps off other families' lines (`edges` outside `own`)
+/// where it can.
+fn stray_path(
+    cards: &[Vec2],
+    edges: &[[Vec2; 2]],
+    own: std::ops::Range<usize>,
+    pos: Vec2,
+    child: bool,
+    junction: Vec2,
+) -> [[Vec2; 2]; 4] {
+    let port = vec2(0., CARD.y * 0.5);
+    let start = if child { pos - port } else { pos + port };
+    let away = if child { -1. } else { 1. };
+    let outs: Vec<f32> = (0..6).map(|k| start.y + away * (6. + 5. * k as f32)).collect();
+    let far_out = outs[outs.len() - 1];
+    let (top, bottom) = (far_out.min(junction.y), far_out.max(junction.y));
+    let others: Vec<[Vec2; 2]> = edges
+        .iter()
+        .enumerate()
+        .filter(|(i, e)| !own.contains(i) && e[0] != e[1])
+        .map(|(_, e)| *e)
+        .collect();
+    let along = |y: f32, a: f32, b: f32| {
+        let (a, b) = (a.min(b), a.max(b));
+        others.iter().all(|e| {
+            (e[0].y - e[1].y).abs() > 0.5
+                || (e[0].y - y).abs() > 2.
+                || e[0].x.max(e[1].x) < a + 1.
+                || e[0].x.min(e[1].x) > b - 1.
+        })
+    };
+    let down = |x: f32, a: f32, b: f32| {
+        let (a, b) = (a.min(b), a.max(b));
+        others.iter().all(|e| {
+            (e[0].x - e[1].x).abs() > 0.5
+                || (e[0].x - x).abs() > 2.
+                || e[0].y.max(e[1].y) < a + 1.
+                || e[0].y.min(e[1].y) > b - 1.
+        })
+    };
+    let clear = |x: f32| {
+        cards.iter().all(|c| {
+            (c.x - x).abs() >= CARD.x * 0.5 + 4.
+                || c.y + port.y < top
+                || c.y - port.y > bottom
+        })
+    };
+    let path = |x: f32, out: f32| {
+        let a = vec2(start.x, out);
+        let b = vec2(x, out);
+        let c = vec2(x, junction.y);
+        [[start, a], [a, b], [b, c], [c, junction]]
+    };
+    // Prefer a column between the member and the junction.
+    let toward = if pos.x < junction.x { -1. } else { 1. };
+    let columns = (0..400).flat_map(|k| {
+        let d = k as f32 * 6.;
+        [junction.x + toward * d, junction.x - toward * d]
+    });
+    let mut fallback = None;
+    for x in columns {
+        if !clear(x) {
+            continue;
+        }
+        fallback.get_or_insert(x);
+        if !along(junction.y, x, junction.x) {
+            continue;
+        }
+        for &out in &outs {
+            if along(out, start.x, x) && down(x, out, junction.y) {
+                return path(x, out);
+            }
+        }
+    }
+    path(fallback.unwrap_or(junction.x), outs[0])
 }
 
 impl Layout {
@@ -387,6 +470,9 @@ impl Layout {
             right: f32,
             child_top: f32,
             rail: f32,
+            /// Members on the wrong row: a parent above the other parents or
+            /// a child not below them. `true` marks a child.
+            strays: Vec<(&'a String, Vec2, bool)>,
         }
         let port = vec2(0., CARD.y * 0.5);
         let mut forks: Vec<Fork> = Vec::new();
@@ -431,28 +517,62 @@ impl Layout {
             }
             let fid = *fid;
             let f = &db.families[fid];
-            let known = |ids: &[String]| {
+            fn known<'b>(ids: &'b [String], layout: &Layout) -> Vec<(&'b String, Vec2)> {
                 ids.iter()
-                    .filter_map(|id| layout.positions.get(id).copied())
-                    .collect::<Vec<_>>()
-            };
-            let parents = known(&f.adults);
-            let children = known(&f.children);
+                    .filter_map(|id| layout.positions.get(id).map(|p| (id, *p)))
+                    .collect()
+            }
+            let parents = known(&f.adults, &layout);
+            let children = known(&f.children, &layout);
             if parents.len() + children.len() < 2 {
                 continue;
             }
-            let above = parents.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max)
-                < children.iter().map(|c| c.y).fold(f32::INFINITY, f32::min);
-            if parents.is_empty() || children.is_empty() || !above {
+            let lowest_parent = parents
+                .iter()
+                .map(|p| p.1.y)
+                .fold(f32::NEG_INFINITY, f32::max);
+            let one_row = parents.iter().all(|p| (p.1.y - lowest_parent).abs() < 1.);
+            // The fork joins the parents on the lowest parent row with the
+            // children below it. Anyone else in the family, such as a child
+            // who also stands among the parents' generation after cousins
+            // married, gets a faint line of its own around the cards.
+            let mut strays = Vec::new();
+            for &(id, p) in &parents {
+                if (p.y - lowest_parent).abs() >= 1. {
+                    strays.push((id, p, false));
+                }
+            }
+            for &(id, c) in &children {
+                if c.y < lowest_parent + 1. {
+                    strays.push((id, c, true));
+                }
+            }
+            let ids_children = children;
+            let parents: Vec<Vec2> = parents
+                .iter()
+                .map(|p| p.1)
+                .filter(|p| (p.y - lowest_parent).abs() < 1.)
+                .collect();
+            let children: Vec<Vec2> = ids_children
+                .iter()
+                .map(|c| c.1)
+                .filter(|c| c.y >= lowest_parent + 1.)
+                .collect();
+            if parents.is_empty() || (children.is_empty() && one_row) {
                 // Relatives without a drawn parent above share a plain rail.
                 let start = layout.edges.len();
+                let everyone: Vec<Vec2> = parents
+                    .iter()
+                    .copied()
+                    .chain(ids_children.iter().map(|c| c.1))
+                    .collect();
                 let y = parents
                     .first()
-                    .map_or_else(|| children[0].y - DY * 0.5, |p| p.y + DY * 0.5);
+                    .map_or_else(|| everyone[0].y - DY * 0.5, |p| p.y + DY * 0.5);
                 layout.connectors.insert(fid.clone(), Connector::Rail(y));
                 let mut left = f32::INFINITY;
                 let mut right = f32::NEG_INFINITY;
-                for pos in parents.iter().chain(&children) {
+                for pos in &everyone {
                     left = left.min(pos.x);
                     right = right.max(pos.x);
                     layout.edges.push([*pos, vec2(pos.x, y)]);
@@ -463,10 +583,6 @@ impl Layout {
                     .insert(fid.clone(), start..layout.edges.len());
                 continue;
             }
-            let lowest_parent = parents
-                .iter()
-                .map(|p| p.y)
-                .fold(f32::NEG_INFINITY, f32::max);
             // From the focus row down, partners side by side share one line
             // between their cards, and other parents meet on a straight bar
             // below them. A person with several partners gets a lower bar
@@ -477,6 +593,7 @@ impl Layout {
             let key = [parents[0].x as i32, parents[0].y as i32];
             if bar
                 && parents.len() == 1
+                && strays.is_empty()
                 && let Some(&first) = lone.get(&key)
             {
                 let fork = &mut forks[first];
@@ -509,8 +626,24 @@ impl Layout {
                         (row - lowest_parent).abs() < 1. && xs.iter().any(|x| other.contains(x))
                     })
                     .count();
-                let y = lowest_parent + port.y + 14. + 10. * level as f32;
                 let right = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let left = xs.iter().copied().fold(f32::INFINITY, f32::min);
+                // Bars that would run along each other also step down,
+                // such as a couple standing far apart across other bars.
+                let crossing = bars
+                    .iter()
+                    .filter(|(row, other)| {
+                        let lo = other.iter().copied().fold(f32::INFINITY, f32::min);
+                        let hi = other.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                        (row - lowest_parent).abs() < 1.
+                            && hi - lo > 1.
+                            && right - left > 1.
+                            && lo < right
+                            && left < hi
+                            && !xs.iter().any(|x| other.contains(x))
+                    })
+                    .count();
+                let y = lowest_parent + port.y + 14. + 10. * (level + crossing) as f32;
                 // A lone parent who also has a partner's line, such as a
                 // partner with stepchildren, gets the line a step to the
                 // right so it does not run into the couple's children.
@@ -521,7 +654,6 @@ impl Layout {
                 } else {
                     right
                 };
-                let left = xs.iter().copied().fold(f32::INFINITY, f32::min);
                 for parent in &parents {
                     head.push([*parent + port, vec2(parent.x, y)]);
                 }
@@ -546,7 +678,7 @@ impl Layout {
                 .iter()
                 .map(|p| p.y - port.y)
                 .fold(f32::INFINITY, f32::min);
-            if meet == Meet::Bar && parents.len() == 1 {
+            if meet == Meet::Bar && parents.len() == 1 && strays.is_empty() {
                 lone.insert(key, forks.len());
             }
             forks.push(Fork {
@@ -560,6 +692,7 @@ impl Layout {
                 right,
                 child_top,
                 rail: child_top - 10.,
+                strays,
             });
         }
         // Rails between the same two rows: families whose rails overlap get
@@ -629,10 +762,35 @@ impl Layout {
                 forks[i].rail = top + step * (track + 1) as f32;
             }
         }
+        let cards: Vec<Vec2> = layout.positions.values().copied().collect();
+        let mut pending = Vec::new();
         for fork in forks {
             let start = layout.edges.len();
-            let y = fork.rail;
+            let y = if fork.children.is_empty() {
+                fork.junction.y
+            } else {
+                fork.rail
+            };
             layout.edges.extend(fork.head);
+            // Lines for members on the wrong row are routed once all other
+            // lines are known; keep their place in the family's edges.
+            for (id, pos, child) in &fork.strays {
+                pending.push((layout.edges.len(), fork.family, *id, *pos, *child, fork.junction));
+                for _ in 0..4 {
+                    layout.faint.insert(layout.edges.len());
+                    layout.edges.push([fork.junction, fork.junction]);
+                }
+            }
+            if fork.children.is_empty() {
+                layout.connectors.insert(
+                    fork.family.clone(),
+                    Connector::Fork(fork.junction, y, fork.meet),
+                );
+                layout
+                    .family_edges
+                    .insert(fork.family.clone(), start..layout.edges.len());
+                continue;
+            }
             // A family whose nearest child stands more than two cards from
             // its fork gets a faint line down and across. The focus person's
             // own and parents' families always stay clear.
@@ -665,6 +823,14 @@ impl Layout {
             layout
                 .family_edges
                 .insert(fork.family.clone(), start..layout.edges.len());
+        }
+        for (at, family, id, pos, child, junction) in pending {
+            let own = layout.family_edges[family].clone();
+            let path = stray_path(&cards, &layout.edges, own, pos, child, junction);
+            layout.edges[at..at + 4].copy_from_slice(&path);
+            layout
+                .strays
+                .insert((family.clone(), id.clone()), path.to_vec());
         }
         // A family can borrow from one that itself borrows, so follow the
         // chain until a family with its own line.
@@ -992,6 +1158,49 @@ impl Layout {
                     let rail_b = vec2(b.x, y);
                     edges.extend([[a, rail_a], [rail_a, rail_b], [rail_b, b]]);
                 }
+                Connector::Fork(junction, y, meet)
+                    if self.strays.contains_key(&(link.family.clone(), id.to_owned()))
+                        || self.strays.contains_key(&(link.family.clone(), next.to_owned())) =>
+                {
+                    // Someone on the wrong row: each side's own way to the
+                    // junction.
+                    let side = vec2(CARD.x * 0.5, 0.);
+                    let way = |person: &str, pos: Vec2, child: bool| {
+                        if let Some(path) =
+                            self.strays.get(&(link.family.clone(), person.to_owned()))
+                        {
+                            return path.clone();
+                        }
+                        if child {
+                            let c = vec2(pos.x, y);
+                            let j = vec2(junction.x, y);
+                            return vec![[pos - port, c], [c, j], [j, junction]];
+                        }
+                        match meet {
+                            Meet::Side => {
+                                let edge = if pos.x < junction.x {
+                                    pos + side
+                                } else {
+                                    pos - side
+                                };
+                                vec![[edge, junction]]
+                            }
+                            Meet::Bar => {
+                                let down = vec2(pos.x, junction.y);
+                                vec![[pos + port, down], [down, junction]]
+                            }
+                            Meet::Slant => vec![[pos + port, junction]],
+                        }
+                    };
+                    let (a_child, b_child) = match link.kin {
+                        Kin::Partner => (false, false),
+                        Kin::Sibling => (true, true),
+                        Kin::Parent => (false, true),
+                        Kin::Child => (true, false),
+                    };
+                    edges.extend(way(id, a, a_child));
+                    edges.extend(way(next, b, b_child));
+                }
                 Connector::Fork(junction, y, meet) => {
                     let side = vec2(CARD.x * 0.5, 0.);
                     // In this direction a is the parent and b is the child,
@@ -1243,6 +1452,41 @@ mod couple_tests {
         assert!(!layout.family_edges.contains_key("@Copy@"));
         assert!(layout.trace("@Wife@").people.contains("@Me@"));
         assert!(layout.trace("@Kid@").people.contains("@Me@"));
+    }
+
+    #[test]
+    fn a_partner_on_another_row_gets_a_line_around_the_cards() {
+        // My son married his brother's daughter, who stands a row below
+        // him under her father.
+        let db = crate::archive::parse(
+            "0 @Me@ INDI\n1 FAMS @F1@\n\
+             0 @Son@ INDI\n1 FAMC @F1@\n1 FAMS @F3@\n\
+             0 @Sib@ INDI\n1 FAMC @F1@\n1 FAMS @F2@\n\
+             0 @Niece@ INDI\n1 FAMC @F2@\n1 FAMS @F3@\n\
+             0 @F1@ FAM\n1 HUSB @Me@\n1 CHIL @Son@\n1 CHIL @Sib@\n\
+             0 @F2@ FAM\n1 HUSB @Sib@\n1 CHIL @Niece@\n\
+             0 @F3@ FAM\n1 HUSB @Son@\n1 WIFE @Niece@\n",
+        )
+        .unwrap();
+        let layout = Layout::build(&db, "@Me@");
+        let (son, niece) = (layout.positions["@Son@"], layout.positions["@Niece@"]);
+        assert!(niece.y - son.y > DY * 0.5);
+        let path = &layout.strays[&("@F3@".to_owned(), "@Son@".to_owned())];
+        assert_eq!(path[0][0], son + vec2(0., CARD.y * 0.5));
+        // No line of the family runs through a card.
+        for edge in &layout.edges[layout.family_edges["@F3@"].clone()] {
+            for pos in layout.positions.values() {
+                let card = Rect::from_center_size(pos.to_pos2(), CARD - vec2(4., 4.));
+                let line = Rect::from_two_pos(edge[0].to_pos2(), edge[1].to_pos2());
+                assert!(
+                    !line.intersects(card)
+                        || card.contains(edge[0].to_pos2())
+                        || card.contains(edge[1].to_pos2()),
+                    "{edge:?} går genom ett kort"
+                );
+            }
+        }
+        assert!(layout.trace("@Niece@").people.contains("@Me@"));
     }
 
     #[test]
