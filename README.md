@@ -6,14 +6,14 @@ En svensk släktutforskare för macOS, Windows och Linux. Appen läser GEDCOM-fi
 
 Klicka på **Öppna GEDCOM…** och välj din export. Om du använder Disgen behöver du först exportera släktträdet till GEDCOM.
 
-- **Zipfil** – öppna exempelvis `Ged.zip` direkt i appen. Det är en vanlig zipfil med exakt en `.ged`-fil i UTF-8. Bilder och ljud är valfria. Om `Släktträd.ged` hänvisar till `bilder/porträtt.jpg` lägger du mappen `bilder` bredvid GEDCOM-filen i arkivet och behåller bildens filnamn.
+- **Zipfil** – öppna exempelvis `Ged.zip` direkt i appen. Det är en vanlig zipfil med exakt en `.ged`-fil i UTF-8, ANSEL eller ANSI. UTF-8 rekommenderas, eftersom ANSEL och ANSI saknar en del tecken, till exempel litauiska č och ė. Bilder och ljud är valfria. Om `Släktträd.ged` hänvisar till `bilder/porträtt.jpg` lägger du mappen `bilder` bredvid GEDCOM-filen i arkivet och behåller bildens filnamn.
 - **Fristående eller uppackad GEDCOM-fil** – välj `.ged`-filen. Behåll bilder och ljud på de relativa sökvägar som anges i exporten.
 
 GEDCOM är standarden för själva släktuppgifterna. GEDCOM 7 beskriver också ett särskilt zipformat, GEDZIP (`.gdz`), där släktfilen heter `gedcom.ged` och ligger i arkivets rot. I en vanlig `.zip` som du öppnar med Gedcompadre kan släktfilen ha valfritt namn med ändelsen `.ged`. [FamilySearchs GEDCOM-specifikation](https://gedcom.io/specifications/FamilySearchGEDCOMv7.html#chapter-4-gedzip)
 
 På personkortet kan du bläddra bland JPEG- och PNG-bilder, läsa bildtexter och spela upp WAV-filer. Familjebilder visas hos båda parterna. Vid nästa start öppnas samma arkiv med den senast valda personen. Om du flyttar arkivet kan du välja det igen med **Öppna GEDCOM…**.
 
-Du kan också ange filen vid start, exempelvis `cargo run --locked -- "mitt arkiv.zip"`. Utan argument eller sparad sökväg söker appen efter GEDCOM-exporter i arbetskatalogens `data/` och dess undermappar. GEDCOM-texten ska vara kodad i UTF-8.
+Du kan också ange filen vid start, exempelvis `cargo run --locked -- "mitt arkiv.zip"`. Byter du till en annan fil med samma person, till exempel en nyare export, behåller trädet fokuspersonen. Utan argument eller sparad sökväg söker appen efter GEDCOM-exporter i arbetskatalogens `data/` och dess undermappar. GEDCOM-texten kan vara kodad i UTF-8, ANSEL eller ANSI.
 
 ## Kör på Mac
 
