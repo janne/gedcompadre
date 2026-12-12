@@ -358,7 +358,7 @@ impl Layout {
                 frontier = next;
             }
         }
-        layout.spread_descendants(db);
+        layout.spread_descendants();
         layout.add_stepchildren(db, root, &mut families, &mut visited_families);
         layout.add_side_branches(db, focus, depth, &mut families, &mut visited_families);
         let mut sibling_rails: Vec<(f32, f32, f32)> = Vec::new();
@@ -585,10 +585,10 @@ impl Layout {
         layout.bounds = Some(bounds);
         layout
     }
-    /// Gives each descendant as much width as the branch below them needs,
-    /// so every family's children stand right below their parent and no
-    /// family's line has to pass another family's.
-    fn spread_descendants(&mut self, db: &Archive) {
+    /// From the grandchildren down, each descendant gets as much width as
+    /// the branch below them needs, so every family's children stand right
+    /// below their parent and no family's line has to pass another family's.
+    fn spread_descendants(&mut self) {
         let mut kids: HashMap<&str, Vec<(f32, &str)>> = HashMap::new();
         let mut first_row = Vec::new();
         for (id, link) in &self.links {
@@ -599,7 +599,7 @@ impl Layout {
                 continue;
             }
             if pos.y < DY + 1. {
-                first_row.push((pos.x, id.as_str(), link.family.as_str()));
+                first_row.push((pos.x, id.as_str()));
             } else {
                 kids.entry(link.previous.as_str())
                     .or_default()
@@ -650,46 +650,28 @@ impl Layout {
             out.push((id, vec2(x, y)));
             x
         }
-        // The first row keeps its families in order, each centred below its
-        // own line and moved right only when it would overlap the one before.
+        // The children keep their places close together. Each child's
+        // descendants are centred below the child and moved right only when
+        // they would overlap the branch before.
         first_row.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut memo = HashMap::new();
         let mut next_free = f32::NEG_INFINITY;
-        let mut i = 0;
-        while i < first_row.len() {
-            let family = first_row[i].2;
-            let n = first_row[i..]
-                .iter()
-                .take_while(|r| r.2 == family)
-                .count();
-            let group = &first_row[i..i + n];
-            let anchor = {
-                let couple: Vec<f32> = db.families[family]
-                    .adults
-                    .iter()
-                    .filter_map(|a| self.positions.get(a))
-                    .filter(|p| p.y.abs() < 1.)
-                    .map(|p| p.x)
-                    .collect();
-                match couple.len() {
-                    0 => (group[0].0 + group[n - 1].0) * 0.5,
-                    1 => couple[0],
-                    _ => couple.iter().copied().fold(f32::NEG_INFINITY, f32::max) - DX * 0.5,
-                }
+        for &(x, id) in &first_row {
+            let Some(list) = kids.get(id) else {
+                continue;
             };
             let mut out = Vec::new();
             let mut slot = 0.;
             let mut xs = Vec::new();
-            for &(_, id, _) in group {
-                xs.push(place(id, slot, DY, &kids, &mut memo, &mut out));
-                slot += width(id, &kids, &mut memo) as f32 * DX;
+            for &(_, kid) in list {
+                xs.push(place(kid, slot, 2. * DY, &kids, &mut memo, &mut out));
+                slot += width(kid, &kids, &mut memo) as f32 * DX;
             }
-            let shift = (anchor - (xs[0] + xs[n - 1]) * 0.5).max(next_free);
+            let shift = (x - (xs[0] + xs[xs.len() - 1]) * 0.5).max(next_free);
             next_free = shift + slot;
             for (id, pos) in out {
                 self.positions.insert(id.to_owned(), pos + vec2(shift, 0.));
             }
-            i += n;
         }
     }
     /// A partner's children from other families stand to the right in the
