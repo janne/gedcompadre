@@ -130,6 +130,55 @@ impl Layout {
                 }
             }
         }
+        // Children of a parent's other families are half-siblings. They stand
+        // left of the full siblings, the father's side first, and hang from
+        // the shared parent.
+        let mut halves = Vec::new();
+        for fid in &root.origins {
+            let parents = &db.families[fid].adults;
+            let mut sides: Vec<&String> = parents.iter().collect();
+            sides.sort_by_key(|id| match db.people.get(*id).and_then(|p| p.sex) {
+                Some('M') => 0,
+                Some('F') => 2,
+                _ => 1,
+            });
+            for parent in sides {
+                let Some(person) = db.people.get(parent) else {
+                    continue;
+                };
+                for other in &person.households {
+                    if root.origins.contains(other) || !visited_families.insert(other) {
+                        continue;
+                    }
+                    let family = &db.families[other];
+                    // A second record for the same couple holds full siblings.
+                    let same_parents = family.adults.len() == parents.len()
+                        && family.adults.iter().all(|a| parents.contains(a));
+                    let mut any = false;
+                    for id in &family.children {
+                        if id == focus || !db.people.contains_key(id) || !included.insert(id) {
+                            continue;
+                        }
+                        any = true;
+                        layout.side_counts[0] += 1;
+                        layout.links.insert(
+                            id.clone(),
+                            Link {
+                                previous: parent.clone(),
+                                family: other.clone(),
+                                kin: Kin::Child,
+                                label: if same_parents { "Syskon" } else { "Halvsyskon" }.into(),
+                            },
+                        );
+                        halves.push(id);
+                    }
+                    if any {
+                        families.push((other, true));
+                    }
+                }
+            }
+        }
+        row.splice(0..0, halves);
         if included.insert(&root.id) {
             row.push(&root.id);
         }
@@ -242,6 +291,7 @@ impl Layout {
                 frontier = next;
             }
         }
+        layout.add_stepchildren(db, root, &mut families, &mut visited_families);
         layout.add_side_branches(db, focus, depth, &mut families, &mut visited_families);
         let mut sibling_rails: Vec<(f32, f32, f32)> = Vec::new();
         for (fid, ancestors) in families {
@@ -328,6 +378,71 @@ impl Layout {
         }
         layout.bounds = Some(bounds);
         layout
+    }
+    /// A partner's children from other families stand to the right in the
+    /// children's row and hang from the partner.
+    fn add_stepchildren<'a>(
+        &mut self,
+        db: &'a Archive,
+        root: &'a crate::archive::Person,
+        families: &mut Vec<(&'a String, bool)>,
+        visited: &mut HashSet<&'a String>,
+    ) {
+        let mut right = self
+            .positions
+            .values()
+            .filter(|p| (p.y - DY).abs() < 1.)
+            .map(|p| p.x)
+            .fold(f32::NEG_INFINITY, f32::max);
+        for fid in &root.households {
+            for partner in &db.families[fid].adults {
+                let (Some(person), Some(at)) =
+                    (db.people.get(partner), self.positions.get(partner))
+                else {
+                    continue;
+                };
+                let at = at.x;
+                if partner == &root.id {
+                    continue;
+                }
+                for other in &person.households {
+                    let family = &db.families[other];
+                    if root.households.contains(other)
+                        || family.adults.contains(&root.id)
+                        || visited.contains(other)
+                    {
+                        continue;
+                    }
+                    let mut any = false;
+                    for id in &family.children {
+                        if !db.people.contains_key(id) || self.positions.contains_key(id) {
+                            continue;
+                        }
+                        let x = if right.is_finite() {
+                            (right + DX).max(at)
+                        } else {
+                            at
+                        };
+                        right = x;
+                        self.positions.insert(id.clone(), vec2(x, DY));
+                        self.links.insert(
+                            id.clone(),
+                            Link {
+                                previous: partner.clone(),
+                                family: other.clone(),
+                                kin: Kin::Child,
+                                label: "Styvbarn".into(),
+                            },
+                        );
+                        any = true;
+                    }
+                    if any {
+                        visited.insert(other);
+                        families.push((other, false));
+                    }
+                }
+            }
+        }
     }
     fn add_side_branches<'a>(
         &mut self,
@@ -640,6 +755,66 @@ mod tests {
         let sibling = Layout::build(&db, "@Sibling@");
         assert!(sibling.positions.contains_key("@Niece@"));
         assert!(!sibling.positions.contains_key("@Partner@"));
+    }
+}
+
+#[cfg(test)]
+mod step_family_tests {
+    use super::*;
+
+    /// Like Ingeborg, Gottfrid and Anders Erik: the mother Augusta has a
+    /// daughter with an unknown man and a son with Anders Erik.
+    fn mixed_family() -> Archive {
+        crate::archive::parse(
+            "0 @Augusta@ INDI\n1 SEX F\n0 @NN@ INDI\n1 SEX M\n0 @AndersErik@ INDI\n1 SEX M
+0 @Ingeborg@ INDI\n1 SEX F\n0 @Gottfrid@ INDI\n1 SEX M\n0 @Bror@ INDI\n1 SEX M
+0 @F1@ FAM\n1 HUSB @NN@\n1 WIFE @Augusta@\n1 CHIL @Ingeborg@
+0 @F2@ FAM\n1 HUSB @AndersErik@\n1 WIFE @Augusta@\n1 CHIL @Gottfrid@\n1 CHIL @Bror@
+0 @F3@ FAM\n1 HUSB @AndersErik@\n1 WIFE @Augusta@\n1 CHIL @Sven@
+0 @Sven@ INDI\n1 SEX M",
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn half_siblings_hang_from_the_shared_parent() {
+        let db = mixed_family();
+        let layout = Layout::build(&db, "@Gottfrid@");
+        assert_eq!(layout.relation_label("@Ingeborg@"), "Halvsyskon");
+        assert_eq!(layout.relation_label("@Bror@"), "Syskon");
+        // Another record for the same couple holds full siblings.
+        assert_eq!(layout.relation_label("@Sven@"), "Syskon");
+        let (half, me) = (
+            layout.positions["@Ingeborg@"],
+            layout.positions["@Gottfrid@"],
+        );
+        assert_eq!(half.y, me.y);
+        assert!(half.x < layout.positions["@Bror@"].x);
+        assert_eq!(layout.side_counts[0], 3);
+        assert!(layout.family_edges.contains_key("@F1@"));
+        // The trace goes through the mother, not past the unknown father.
+        let trace = layout.trace("@Ingeborg@");
+        assert!(trace.people.contains("@Augusta@") && !trace.people.contains("@NN@"));
+    }
+
+    #[test]
+    fn stepchildren_hang_from_the_partner() {
+        let db = mixed_family();
+        let layout = Layout::build(&db, "@AndersErik@");
+        assert_eq!(layout.relation_label("@Ingeborg@"), "Styvbarn");
+        let step = layout.positions["@Ingeborg@"];
+        assert_eq!(step.y, DY);
+        assert!(
+            layout
+                .positions
+                .values()
+                .filter(|p| p.y == DY)
+                .all(|p| p.x <= step.x)
+        );
+        assert!(layout.family_edges.contains_key("@F1@"));
+        assert!(!layout.positions.contains_key("@NN@"));
+        let trace = layout.trace("@Ingeborg@");
+        assert!(trace.people.contains("@Augusta@"));
     }
 }
 
