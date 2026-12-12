@@ -573,18 +573,51 @@ impl Layout {
         }
         for members in gaps.values_mut() {
             members.sort_by(|&a, &b| forks[a].left.total_cmp(&forks[b].left));
-            let mut track_ends: Vec<f32> = Vec::new();
-            let mut tracks = Vec::with_capacity(members.len());
-            for &i in members.iter() {
-                let (l, r) = (forks[i].left, forks[i].right);
-                let track = track_ends.iter().position(|&end| end + 24. < l);
-                let track = track.unwrap_or_else(|| {
-                    track_ends.push(f32::NEG_INFINITY);
-                    track_ends.len() - 1
-                });
-                track_ends[track] = r;
-                tracks.push(track);
+            // A parent's line down must end above the rail of another family
+            // whose child stands right below that parent, or the two lines
+            // run together and the child seems to belong to the wrong parent.
+            let over = |j: usize, i: usize| {
+                i != j
+                    && forks[i]
+                        .children
+                        .iter()
+                        .any(|c| (c.x - forks[j].junction.x).abs() < 1.)
+            };
+            let mut order = Vec::with_capacity(members.len());
+            let mut rest = members.clone();
+            while !rest.is_empty() {
+                let next = rest
+                    .iter()
+                    .position(|&i| !rest.iter().any(|&j| over(j, i)))
+                    .unwrap_or(0);
+                order.push(rest.remove(next));
             }
+            let mut lanes: Vec<Vec<(f32, f32)>> = Vec::new();
+            let mut track_of: HashMap<usize, usize> = HashMap::new();
+            for &i in &order {
+                let (l, r) = (forks[i].left, forks[i].right);
+                let lowest = members
+                    .iter()
+                    .filter(|&&j| over(j, i))
+                    .filter_map(|j| track_of.get(j))
+                    .map(|&t| t + 1)
+                    .max()
+                    .unwrap_or(0);
+                let track = (lowest..)
+                    .find(|&t| {
+                        lanes.get(t).is_none_or(|lane| {
+                            lane.iter().all(|&(a, b)| b + 24. < l || r + 24. < a)
+                        })
+                    })
+                    .unwrap();
+                if lanes.len() <= track {
+                    lanes.resize(track + 1, Vec::new());
+                }
+                lanes[track].push((l, r));
+                track_of.insert(i, track);
+            }
+            let tracks: Vec<usize> = members.iter().map(|i| track_of[i]).collect();
+            let track_ends = lanes;
             let top = members
                 .iter()
                 .map(|&i| forks[i].floor)
