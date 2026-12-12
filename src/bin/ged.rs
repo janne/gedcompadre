@@ -60,13 +60,14 @@ fn row(person: &Person) -> String {
 fn archive_path(path: &Path) -> Result<PathBuf, String> {
     let supported = |p: &Path| {
         p.extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip") || ext.eq_ignore_ascii_case("ged"))
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("ged"))
+            || gedcompadre::archive::is_zip(p)
     };
     let error = |e: std::io::Error| format!("Kunde inte läsa {}. {e}", path.display());
     if !path.metadata().map_err(error)?.is_dir() {
         return supported(path)
             .then(|| path.to_owned())
-            .ok_or_else(|| "Ange en .ged- eller .zip-fil.".into());
+            .ok_or_else(|| "Ange en .ged-, .zip- eller .gdz-fil.".into());
     }
     let mut files = Vec::new();
     for entry in path.read_dir().map_err(error)? {
@@ -93,10 +94,7 @@ fn archive_path(path: &Path) -> Result<PathBuf, String> {
 }
 
 fn read(path: &Path) -> Result<(Archive, String), String> {
-    if path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
-    {
+    if gedcompadre::archive::is_zip(path) {
         let (_, name, db) = open_zip(path)?;
         Ok((db, name))
     } else {

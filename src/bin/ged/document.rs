@@ -76,10 +76,7 @@ fn safe_relative(name: &str) -> Result<PathBuf> {
 }
 impl Document {
     pub fn load(path: &Path) -> Result<Self> {
-        let (mut zip, name, text) = if path
-            .extension()
-            .is_some_and(|s| s.eq_ignore_ascii_case("zip"))
-        {
+        let (mut zip, name, text) = if gedcompadre::archive::is_zip(path) {
             let (z, n, t) = read_zip_document(path)?;
             (Some(z), n, t)
         } else {

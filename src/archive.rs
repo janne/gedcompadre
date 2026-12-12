@@ -155,6 +155,10 @@ pub struct Family {
 }
 #[derive(Default)]
 pub struct Archive {
+    /// The GEDCOM version in the header, e.g. "5.5.1" or "7.0".
+    pub version: String,
+    /// OBJE records, which GEDCOM 7 uses for all media.
+    objects: HashMap<String, MediaRef>,
     pub sources: HashMap<String, String>,
     pub notes: HashMap<String, String>,
     pub people: HashMap<String, Person>,
@@ -196,15 +200,23 @@ fn fields<'a, 'b>(
     })
 }
 
+/// A line value; GEDCOM 7 doubles a leading @ in text.
+fn unescape(value: &str) -> &str {
+    value
+        .strip_prefix('@')
+        .filter(|v| v.starts_with('@'))
+        .unwrap_or(value)
+}
+
 fn text(field: &Line, children: &[Line]) -> String {
-    let mut value = field.value.to_owned();
+    let mut value = unescape(field.value).to_owned();
     for (line, _) in fields(children) {
         match line.tag {
             "CONT" => value.push('\n'),
             "CONC" => {}
             _ => continue,
         }
-        value.push_str(line.value);
+        value.push_str(unescape(line.value));
     }
     value
 }
@@ -214,6 +226,10 @@ fn citation(line: &Line, children: &[Line]) -> Citation {
         source: text(line, children),
         ..Default::default()
     };
+    // GEDCOM 7 writes a citation without a source record as @VOID@ with PAGE.
+    if result.source == "@VOID@" {
+        result.source.clear();
+    }
     for (field, sub) in fields(children) {
         match field.tag {
             "PAGE" => result.page = text(field, sub),
@@ -243,7 +259,8 @@ fn event(line: &Line, children: &[Line]) -> Option<Event> {
         "DIV" => "Skilsmässa",
         "EMIG" => "Utflyttning",
         "IMMI" => "Inflyttning",
-        "NOTE" => "Textnotis",
+        "NOTE" | "SNOTE" => "Textnotis",
+        "CONF" => "Konfirmation",
         "ENGA" => "Förlovning",
         _ => return None,
     };
@@ -252,12 +269,29 @@ fn event(line: &Line, children: &[Line]) -> Option<Event> {
         detail: text(line, children),
         ..Default::default()
     };
-    if e.detail == "Y" && line.tag != "NOTE" {
+    if e.detail == "Y" && !line.tag.ends_with("NOTE") {
         e.detail.clear();
     }
     for (field, sub) in fields(children) {
         match field.tag {
-            "DATE" => e.date = swedish_date(field.value),
+            "DATE" => {
+                e.date = swedish_date(field.value);
+                // GEDCOM 7 keeps free text about a date in PHRASE.
+                if let Some((phrase, sub)) = fields(sub).find(|(f, _)| f.tag == "PHRASE") {
+                    let phrase = text(phrase, sub);
+                    e.date = if e.date.is_empty() {
+                        phrase
+                    } else {
+                        format!("{} ({phrase})", e.date)
+                    };
+                }
+            }
+            "CAUS" => {
+                if !e.detail.is_empty() {
+                    e.detail.push('\n');
+                }
+                e.detail.push_str(&text(field, sub));
+            }
             "PLAC" => e.place = text(field, sub),
             "TYPE" => {
                 if !e.detail.is_empty() {
@@ -265,7 +299,7 @@ fn event(line: &Line, children: &[Line]) -> Option<Event> {
                 }
                 e.detail.push_str(field.value);
             }
-            "NOTE" => e.notes.push(text(field, sub)),
+            "NOTE" | "SNOTE" => e.notes.push(text(field, sub)),
             "SOUR" => e.sources.push(citation(field, sub)),
             _ => {}
         }
@@ -273,8 +307,13 @@ fn event(line: &Line, children: &[Line]) -> Option<Event> {
     Some(e)
 }
 
-fn media(children: &[Line]) -> MediaRef {
+/// Media inline (GEDCOM 5.5) or as a link to an OBJE record (GEDCOM 7),
+/// which `parse` resolves at the end.
+fn media(line: &Line, children: &[Line]) -> MediaRef {
     let mut item = MediaRef::default();
+    if line.value.starts_with('@') {
+        item.file = line.value.into();
+    }
     for (field, sub) in fields(children) {
         match field.tag {
             "FILE" => {
@@ -347,7 +386,7 @@ fn read_record(db: &mut Archive, record: &[Line]) -> Result<(), String> {
                         }
                     }
                     "FAMS" => add(&mut p.households, field.value),
-                    "OBJE" => p.media.push(media(sub)),
+                    "OBJE" => p.media.push(media(field, sub)),
                     _ => p.events.extend(event(field, sub)),
                 }
             }
@@ -362,7 +401,7 @@ fn read_record(db: &mut Archive, record: &[Line]) -> Result<(), String> {
                 match field.tag {
                     "HUSB" | "WIFE" => add(&mut f.adults, field.value),
                     "CHIL" => add(&mut f.children, field.value),
-                    "OBJE" => f.media.push(media(sub)),
+                    "OBJE" => f.media.push(media(field, sub)),
                     _ => f.events.extend(event(field, sub)),
                 }
             }
@@ -375,7 +414,10 @@ fn read_record(db: &mut Archive, record: &[Line]) -> Result<(), String> {
                 db.sources.insert(id.into(), text(f, sub));
             }
         }
-        "NOTE" => {
+        "OBJE" => {
+            db.objects.insert(id.into(), media(head, body));
+        }
+        "NOTE" | "SNOTE" => {
             db.notes.insert(
                 id.into(),
                 text(
@@ -391,6 +433,11 @@ fn read_record(db: &mut Archive, record: &[Line]) -> Result<(), String> {
         _ if id == "HEAD" => {
             if let Some((home, _)) = fields(body).find(|(f, _)| f.tag == "_HOME") {
                 db.home = home.value.into();
+            }
+            if let Some((_, sub)) = fields(body).find(|(f, _)| f.tag == "GEDC")
+                && let Some((version, _)) = fields(sub).find(|(f, _)| f.tag == "VERS")
+            {
+                db.version = version.value.trim().into();
             }
         }
         _ => {}
@@ -419,6 +466,7 @@ pub fn parse(input: &str) -> Result<Archive, String> {
         record.push(Line { level, tag, value });
     }
     read_record(&mut db, &record)?;
+    resolve_media(&mut db);
     if db.order.is_empty() {
         return Err("Filen innehåller inga läsbara GEDCOM-personposter.".into());
     }
@@ -459,6 +507,51 @@ pub fn parse(input: &str) -> Result<Archive, String> {
         db.home = db.order[0].clone();
     }
     Ok(db)
+}
+/// Replace links to OBJE records with the files they hold. GEDCOM 7 file
+/// paths are URIs, so percent-escapes such as `%20` are decoded.
+fn resolve_media(db: &mut Archive) {
+    let uri = db.version.starts_with('7');
+    let objects = std::mem::take(&mut db.objects);
+    let resolve = |item: &mut MediaRef| {
+        if let Some(object) = objects.get(&item.file) {
+            item.file.clone_from(&object.file);
+            if item.title.is_empty() {
+                item.title.clone_from(&object.title);
+            }
+            item.primary |= object.primary;
+        }
+        if uri {
+            item.file = percent_decode(&item.file);
+        }
+    };
+    for p in db.people.values_mut() {
+        p.media.iter_mut().for_each(resolve);
+        p.media.retain(|m| !m.file.starts_with('@'));
+    }
+    for f in db.families.values_mut() {
+        f.media.iter_mut().for_each(resolve);
+        f.media.retain(|m| !m.file.starts_with('@'));
+    }
+}
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2]))
+        {
+            out.push((h * 16 + l) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_owned())
 }
 fn swedish_date(date: &str) -> String {
     date.split_whitespace()
@@ -567,7 +660,11 @@ pub fn decode(bytes: Vec<u8>) -> Result<String, String> {
     let charset = String::from_utf8_lossy(head)
         .lines()
         .take_while(|l| !l.trim_start().starts_with("0 @"))
-        .find_map(|l| l.trim().strip_prefix("1 CHAR ").map(|c| c.trim().to_uppercase()))
+        .find_map(|l| {
+            l.trim()
+                .strip_prefix("1 CHAR ")
+                .map(|c| c.trim().to_uppercase())
+        })
         .unwrap_or_default();
     let text = match charset.as_str() {
         "ANSEL" => from_ansel(&bytes),
@@ -689,13 +786,18 @@ fn ansel_char(b: u8) -> char {
 fn cp1252(b: u8) -> char {
     const HIGH: [char; 32] = [
         '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž',
-        '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ',
-        '\u{9d}', 'ž', 'Ÿ',
+        '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}',
+        'ž', 'Ÿ',
     ];
     match b {
         0x80..=0x9f => HIGH[(b - 0x80) as usize],
         _ => b as char,
     }
+}
+/// Zip archives with a GEDCOM file: `.zip`, or `.gdz` (GEDZIP from GEDCOM 7).
+pub fn is_zip(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip") || e.eq_ignore_ascii_case("gdz"))
 }
 pub fn discover(dir: &Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
@@ -708,8 +810,7 @@ pub fn discover(dir: &Path) -> Vec<PathBuf> {
             if kind.is_dir() {
                 paths.extend(discover(&p));
             } else if kind.is_file()
-                && p.extension()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("ged") || s.eq_ignore_ascii_case("zip"))
+                && (is_zip(&p) || p.extension().is_some_and(|s| s.eq_ignore_ascii_case("ged")))
             {
                 paths.push(p);
             }
@@ -765,17 +866,81 @@ mod charset_tests {
         let mut ansel = b"0 HEAD\r\n1 CHAR ANSEL\r\n0 @I1@ INDI\r\n1 NAME ".to_vec();
         // "Åsa Öhrström" with "Ås" from ring + A, "ö" from diaeresis + o,
         // plus ß, ø and an accented dotless i.
-        ansel.extend(b"\xeaAsa /\xe8Ohrstr\xe8om/\r\n1 NOTE Stra\xcfe, K\xb2ge, Mar\xe2\xb8a\r\n0 TRLR");
+        ansel.extend(
+            b"\xeaAsa /\xe8Ohrstr\xe8om/\r\n1 NOTE Stra\xcfe, K\xb2ge, Mar\xe2\xb8a\r\n0 TRLR",
+        );
         let text = decode(ansel).unwrap();
         assert!(text.contains("1 CHAR UTF-8"));
         let db = parse(&text).unwrap();
         assert_eq!(db.people["@I1@"].name, "Åsa Öhrström");
         assert!(text.contains("Straße, Køge, María"));
 
-        let ansi = b"0 HEAD\n1 CHAR ANSI\n0 @I1@ INDI\n1 NAME \xc5sa /\xd6hrstr\xf6m/ \x96 \x80\n0 TRLR".to_vec();
+        let ansi =
+            b"0 HEAD\n1 CHAR ANSI\n0 @I1@ INDI\n1 NAME \xc5sa /\xd6hrstr\xf6m/ \x96 \x80\n0 TRLR"
+                .to_vec();
         let text = decode(ansi).unwrap();
         assert!(text.contains("1 CHAR UTF-8") && text.contains("Åsa /Öhrström/ – €"));
 
         assert!(decode(b"0 HEAD\n1 CHAR UTF-8\n\xff".to_vec()).is_err());
+    }
+}
+#[cfg(test)]
+mod gedcom7_tests {
+    use super::*;
+
+    #[test]
+    fn reads_gedcom_7_records_and_escapes() {
+        let db = parse(
+            "0 HEAD
+1 GEDC
+2 VERS 7.0
+1 _HOME @I02@
+0 @I02@ INDI
+1 NAME Rut /Andersson/
+1 BIRT
+2 DATE 1736
+3 PHRASE om hösten
+2 SOUR @VOID@
+3 PAGE Dopbok C:8
+1 DEAT
+2 DATE
+3 PHRASE (ung)
+2 CAUS Lungsot
+1 SNOTE @N1@
+1 NOTE @@hemma
+2 CONT andra raden
+1 OBJE @O1@
+2 _PRIM Y
+0 @N1@ SNOTE Delad
+1 CONT text
+0 @O1@ OBJE
+1 FILE bilder/Ingeborg%2090%20%C3%A5r.jpg
+2 FORM image/jpeg
+2 TITL Porträtt
+0 TRLR",
+        )
+        .unwrap();
+        assert_eq!((db.version.as_str(), db.home.as_str()), ("7.0", "@I02@"));
+        let p = &db.people["@I02@"];
+        let birth = &p.events[0];
+        assert_eq!(birth.date, "1736 (om hösten)");
+        assert_eq!(
+            (
+                birth.sources[0].source.as_str(),
+                birth.sources[0].page.as_str()
+            ),
+            ("", "Dopbok C:8")
+        );
+        assert_eq!(
+            (p.events[1].date.as_str(), p.events[1].detail.as_str()),
+            ("(ung)", "Lungsot")
+        );
+        assert_eq!(db.notes[&p.events[2].detail], "Delad\ntext");
+        assert_eq!(p.events[3].detail, "@hemma\nandra raden");
+        let picture = &p.media[0];
+        assert_eq!(picture.file, "bilder/Ingeborg 90 år.jpg");
+        assert_eq!(picture.title, "Porträtt");
+        assert!(picture.primary);
+        assert!(is_zip(Path::new("Disgen.gdz")) && is_zip(Path::new("a.ZIP")));
     }
 }
