@@ -585,9 +585,10 @@ impl Layout {
         layout.bounds = Some(bounds);
         layout
     }
-    /// From the grandchildren down, each descendant gets as much width as
-    /// the branch below them needs, so every family's children stand right
-    /// below their parent and no family's line has to pass another family's.
+    /// Packs the descendants as a tidy tree: every family's children stand
+    /// right below their parent, and each branch moves as close to the one
+    /// before as their cards allow row by row, so no family's line has to
+    /// pass another family's.
     fn spread_descendants(&mut self) {
         let mut kids: HashMap<&str, Vec<(f32, &str)>> = HashMap::new();
         let mut first_row = Vec::new();
@@ -612,67 +613,83 @@ impl Layout {
         for list in kids.values_mut() {
             list.sort_by(|a, b| a.0.total_cmp(&b.0));
         }
-        fn width<'a>(
-            id: &'a str,
-            kids: &HashMap<&'a str, Vec<(f32, &'a str)>>,
-            memo: &mut HashMap<&'a str, usize>,
-        ) -> usize {
-            if let Some(&w) = memo.get(id) {
-                return w;
-            }
-            let w = kids
-                .get(id)
-                .map_or(0, |list| list.iter().map(|&(_, k)| width(k, kids, memo)).sum())
-                .max(1);
-            memo.insert(id, w);
-            w
-        }
-        /// Places the branch with its leftmost slot at `left` and returns
-        /// the person's x.
-        fn place<'a>(
-            id: &'a str,
-            left: f32,
-            y: f32,
-            kids: &HashMap<&'a str, Vec<(f32, &'a str)>>,
-            memo: &mut HashMap<&'a str, usize>,
-            out: &mut Vec<(&'a str, Vec2)>,
-        ) -> f32 {
-            let mut xs = Vec::new();
-            let mut slot = left;
-            for &(_, kid) in kids.get(id).map_or(&[][..], |l| l.as_slice()) {
-                xs.push(place(kid, slot, y + DY, kids, memo, out));
-                slot += width(kid, kids, memo) as f32 * DX;
-            }
-            let x = match (xs.first(), xs.last()) {
-                (Some(a), Some(b)) => (a + b) * 0.5,
-                _ => left,
-            };
-            out.push((id, vec2(x, y)));
-            x
-        }
-        // The children keep their places close together. Each child's
-        // descendants are centred below the child and moved right only when
-        // they would overlap the branch before.
         first_row.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut memo = HashMap::new();
-        let mut next_free = f32::NEG_INFINITY;
-        for &(x, id) in &first_row {
-            let Some(list) = kids.get(id) else {
-                continue;
-            };
-            let mut out = Vec::new();
-            let mut slot = 0.;
+        type Contour = Vec<(f32, f32)>;
+        /// Places a row of branches next to each other. Returns each
+        /// branch's x and the row's contour, both relative to the first.
+        fn row<'a>(
+            ids: &[&'a str],
+            kids: &HashMap<&'a str, Vec<(f32, &'a str)>>,
+            rel: &mut HashMap<&'a str, f32>,
+        ) -> (Vec<f32>, Contour) {
             let mut xs = Vec::new();
-            for &(_, kid) in list {
-                xs.push(place(kid, slot, 2. * DY, &kids, &mut memo, &mut out));
-                slot += width(kid, &kids, &mut memo) as f32 * DX;
+            let mut merged: Contour = Vec::new();
+            for &id in ids {
+                let contour = branch(id, kids, rel);
+                let x = merged
+                    .iter()
+                    .zip(&contour)
+                    .map(|(m, c)| m.1 - c.0 + DX)
+                    .fold(f32::NEG_INFINITY, f32::max);
+                let x = if merged.is_empty() { 0. } else { x };
+                for (depth, c) in contour.iter().enumerate() {
+                    let c = (c.0 + x, c.1 + x);
+                    match merged.get_mut(depth) {
+                        Some(m) => *m = (m.0.min(c.0), m.1.max(c.1)),
+                        None => merged.push(c),
+                    }
+                }
+                xs.push(x);
             }
-            let shift = (x - (xs[0] + xs[xs.len() - 1]) * 0.5).max(next_free);
-            next_free = shift + slot;
-            for (id, pos) in out {
-                self.positions.insert(id.to_owned(), pos + vec2(shift, 0.));
+            (xs, merged)
+        }
+        /// Lays out a person's branch with the person at 0 and returns its
+        /// contour: the leftmost and rightmost card centre in each row.
+        fn branch<'a>(
+            id: &'a str,
+            kids: &HashMap<&'a str, Vec<(f32, &'a str)>>,
+            rel: &mut HashMap<&'a str, f32>,
+        ) -> Contour {
+            let list: Vec<&str> = kids
+                .get(id)
+                .map(|l| l.iter().map(|&(_, k)| k).collect())
+                .unwrap_or_default();
+            let mut contour = vec![(0., 0.)];
+            if list.is_empty() {
+                return contour;
+            }
+            let (xs, below) = row(&list, kids, rel);
+            let centre = (xs[0] + xs[xs.len() - 1]) * 0.5;
+            for (&kid, x) in list.iter().zip(xs) {
+                rel.insert(kid, x - centre);
+            }
+            contour.extend(below.into_iter().map(|(l, r)| (l - centre, r - centre)));
+            contour
+        }
+        fn settle<'a>(
+            id: &'a str,
+            at: Vec2,
+            kids: &HashMap<&'a str, Vec<(f32, &'a str)>>,
+            rel: &HashMap<&'a str, f32>,
+            out: &mut HashMap<String, Vec2>,
+        ) {
+            out.insert(id.to_owned(), at);
+            for &(_, kid) in kids.get(id).map_or(&[][..], |l| l.as_slice()) {
+                settle(kid, vec2(at.x + rel[kid], at.y + DY), kids, rel, out);
             }
         }
+        // The children's row is centred where it stood before, below the
+        // focus person's families.
+        let ids: Vec<&str> = first_row.iter().map(|&(_, id)| id).collect();
+        let before = (first_row[0].0 + first_row[first_row.len() - 1].0) * 0.5;
+        let mut rel = HashMap::new();
+        let (xs, _) = row(&ids, &kids, &mut rel);
+        let shift = before - (xs[0] + xs[xs.len() - 1]) * 0.5;
+        let mut out = HashMap::new();
+        for (&id, x) in ids.iter().zip(xs) {
+            settle(id, vec2(x + shift, DY), &kids, &rel, &mut out);
+        }
+        self.positions.extend(out);
     }
     /// A partner's children from other families stand to the right in the
     /// children's row and hang from the partner.
