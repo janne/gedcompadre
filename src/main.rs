@@ -216,12 +216,21 @@ impl Explorer {
         } else {
             self.db.search(&self.query)
         };
+        // An exact person ID comes first, then exact names, then the rest
+        // in name order. "I1144", "i1144" and "@I1144@" all match @I1144@.
         let q = self.query.trim().to_lowercase();
-        self.hit = self
-            .hits
-            .iter()
-            .position(|id| self.db.people[id].name.to_lowercase() == q)
-            .unwrap_or(0);
+        let bare = q.trim_matches('@');
+        let db = &self.db;
+        self.hits.sort_by_key(|id| {
+            if id.trim_matches('@').to_lowercase() == bare {
+                0
+            } else if db.people[id].name.to_lowercase() == q {
+                1
+            } else {
+                2
+            }
+        });
+        self.hit = 0;
     }
     /// The hits as clickable rows, ten at a time, with the current one marked.
     /// Returns the row that was clicked.
@@ -856,6 +865,14 @@ mod tests {
         assert_eq!(app.selected, first);
         app.step_hit(false);
         assert_eq!(app.hit, 1);
+        // An exact ID is the first hit even when other names sort before it.
+        app.query = "b".into();
+        app.find_hits();
+        assert_eq!(app.hits[0], "@B@");
+        app.query = "@b@".into();
+        app.find_hits();
+        assert_eq!(app.hits[0], "@B@");
+        app.query = "and".into();
         // Reopening the list searches again without moving the tree.
         let shown = app.selected.clone();
         app.hits.clear();
