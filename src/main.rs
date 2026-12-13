@@ -32,6 +32,10 @@ fn main() -> eframe::Result {
             cc.egui_ctx.style_mut(|s| {
                 s.spacing.item_spacing = egui::vec2(8., 7.);
                 s.spacing.button_padding = egui::vec2(10., 6.);
+                // egui's small text (9 pt) is hard to read on the person card.
+                if let Some(small) = s.text_styles.get_mut(&egui::TextStyle::Small) {
+                    small.size = 11.;
+                }
             });
             Ok(Box::new(Explorer::new(
                 std::env::args_os().nth(1).map(PathBuf::from),
@@ -102,7 +106,15 @@ struct Explorer {
     marked: std::collections::HashSet<String>,
     /// How many people have each flag, counted when the menu first opens.
     flag_counts: std::collections::HashMap<String, usize>,
+    /// The people with the picked flag in the order the arrows step
+    /// through them: the person the flag names first, then the youngest.
+    flag_order: Vec<String>,
+    /// Where in `flag_order` the tree stands.
+    flag_step: Option<usize>,
+    /// The person the flag arrows last showed, like `search_shown`.
+    flag_shown: Option<String>,
 }
+
 impl Explorer {
     fn new(argument: Option<PathBuf>, storage: Option<&dyn eframe::Storage>) -> Self {
         let mut app = Self::default();
@@ -384,7 +396,76 @@ impl Explorer {
                 .collect(),
             None => Default::default(),
         };
+        self.flag_order = self.marked.iter().cloned().collect();
+        let named = flag
+            .as_ref()
+            .and_then(|f| self.db.flags.get(f))
+            .and_then(|f| f.person(&self.db));
+        let db = &self.db;
+        let marked = &self.marked;
+        // The start of a branch has no child with the flag.
+        let starts_branch = |p: &archive::Person| {
+            !p.households
+                .iter()
+                .filter_map(|f| db.families.get(f))
+                .flat_map(|f| &f.children)
+                .any(|c| marked.contains(c))
+        };
+        let year = |p: &archive::Person| {
+            p.events
+                .iter()
+                .filter(|e| matches!(e.label, "Födelse" | "Dop"))
+                .find_map(|e| {
+                    e.date
+                        .split(|c: char| !c.is_ascii_digit())
+                        .find(|w| w.len() == 4)
+                        .and_then(|w| w.parse::<i32>().ok())
+                })
+        };
+        self.flag_order.sort_by_cached_key(|id| {
+            let p = &db.people[id];
+            let y = year(p);
+            (
+                Some(id.as_str()) != named,
+                !starts_branch(p),
+                y.is_none(),
+                std::cmp::Reverse(y),
+                p.name.clone(),
+            )
+        });
+        self.flag_step = None;
+        self.flag_shown = None;
         self.marked_flag = flag;
+    }
+    /// Show the next or previous person with the picked flag, or the first
+    /// one when `forward` is None.
+    fn step_flag(&mut self, forward: Option<bool>) {
+        let n = self.flag_order.len();
+        if n == 0 {
+            return;
+        }
+        let i = match (self.flag_step, forward) {
+            (Some(i), Some(true)) => (i + 1) % n,
+            (Some(i), Some(false)) => (i + n - 1) % n,
+            (None, Some(false)) => n - 1,
+            _ => 0,
+        };
+        self.flag_step = Some(i);
+        let id = self.flag_order[i].clone();
+        let last = self.flag_shown.take();
+        self.show_in_turn(id.clone(), last.as_ref());
+        self.flag_shown = Some(id);
+    }
+    /// Show one of a list of people in turn. While the tree still stands on
+    /// `last`, the one the list showed before, the new person replaces it
+    /// in the history, so stepping leaves one step back to where it began.
+    fn show_in_turn(&mut self, id: String, last: Option<&String>) {
+        if last == Some(&self.selected) && self.selected != id {
+            self.forward.clear();
+            self.navigate(id, true);
+        } else {
+            self.change_person(id, true);
+        }
     }
     /// The flag menu: every flag in Disgen's order under its headings, with
     /// how many people have it. The picked flag outlines its people in the tree.
@@ -440,10 +521,29 @@ impl Explorer {
                 }
             })
             .response
-            .on_hover_text("Visa vilka i trädet som har en Disgen-flagga");
+            .on_hover_text("Visa vilka i trädet som har en Disgen-flagga och gå till dem");
         if flag != self.marked_flag {
             self.mark_flag(flag);
+            self.step_flag(None);
         }
+        if self.marked_flag.is_none() {
+            return;
+        }
+        if let Some(i) = self.flag_order.iter().position(|id| *id == self.selected) {
+            self.flag_step = Some(i);
+        }
+        let many = self.flag_order.len() > 1;
+        if icon_button(ui, many, Icon::Up, "Föregående med flaggan") {
+            self.step_flag(Some(false));
+        }
+        if icon_button(ui, many, Icon::Down, "Nästa med flaggan") {
+            self.step_flag(Some(true));
+        }
+        let counter = match self.flag_step {
+            Some(i) => format!("{} / {}", i + 1, self.flag_order.len()),
+            None => format!("{} st", self.flag_order.len()),
+        };
+        ui.label(RichText::new(counter).color(palette::MUTED));
     }
     fn run_search(&mut self) {
         self.find_hits();
@@ -564,12 +664,8 @@ impl Explorer {
     fn show_hit(&mut self) {
         if let Some(id) = self.hits.get(self.hit).cloned() {
             // Show the hit the same way as the Fokusera button.
-            if self.search_shown.as_ref() == Some(&self.selected) && self.selected != id {
-                self.forward.clear();
-                self.navigate(id.clone(), true);
-            } else {
-                self.change_person(id.clone(), true);
-            }
+            let last = self.search_shown.take();
+            self.show_in_turn(id.clone(), last.as_ref());
             self.search_shown = Some(id);
         }
     }
@@ -961,12 +1057,7 @@ impl eframe::App for Explorer {
                     scroll.show(ui, |ui| {
                             ui.add_space(12.);
                             let id = p.id.trim_matches('@');
-                            if p.reference.is_empty() {
-                                ui.small(format!("Personkort  ·  {id}"));
-                            } else {
-                                ui.small(format!("Personkort  ·  {id}  ·  Disgen {}", p.reference))
-                                    .on_hover_text("Referensnummer i Disgen");
-                            }
+                            ui.small(format!("Personkort  ·  {id}"));
                             ui.label(title(&p.name, 25.));
                             ui.label(RichText::new(p.lifespan()).color(INK));
                             let flags: Vec<_> = p
@@ -1290,6 +1381,39 @@ mod tests {
         assert_eq!(marked, ["@A@", "@C@"]);
         app.mark_flag(None);
         assert!(app.marked.is_empty());
+    }
+
+    #[test]
+    fn a_flag_goes_to_the_person_it_names_and_then_steps_through_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.ged");
+        // I2 and I3 are I1's parents, I4 a cousin the flag names by number.
+        std::fs::write(
+            &path,
+            "0 HEAD\n1 _HOME @I1@\n0 @I1@ INDI\n1 FAMC @F1@\n\
+             0 @I2@ INDI\n1 BIRT\n2 DATE 1900\n1 FAMS @F1@\n1 _FLAG @FLAG1@\n\
+             0 @I3@ INDI\n1 BIRT\n2 DATE 1880\n1 FAMC @F2@\n1 _FLAG @FLAG1@\n\
+             0 @I4@ INDI\n1 BIRT\n2 DATE 1950\n1 _FLAG @FLAG1@\n1 _FLAG @FLAG2@\n\
+             0 @I5@ INDI\n1 FAMS @F2@\n1 BIRT\n2 DATE 1850\n1 _FLAG @FLAG1@\n\
+             0 @F1@ FAM\n1 HUSB @I2@\n1 CHIL @I1@\n0 @F2@ FAM\n1 HUSB @I5@\n1 CHIL @I3@\n\
+             0 @FLAG1@ _FLAGDEF\n1 NAME X [JF] 4 Kusin\n0 @FLAG2@ _FLAGDEF\n1 NAME Y Soldat\n",
+        )
+        .unwrap();
+        let mut app = Explorer::new(Some(path), None);
+        app.mark_flag(Some("@FLAG1@".into()));
+        // The named cousin, then the start of the branch, then the youngest.
+        assert_eq!(app.flag_order, ["@I4@", "@I2@", "@I3@", "@I5@"]);
+        app.step_flag(None);
+        assert_eq!(app.selected, "@I4@");
+        app.step_flag(Some(true));
+        app.step_flag(Some(true));
+        assert_eq!(app.selected, "@I3@");
+        // Stepping leaves one step back to where it began.
+        assert_eq!(app.back, ["@I1@"]);
+        app.step_flag(Some(false));
+        assert_eq!(app.selected, "@I2@");
+        app.mark_flag(Some("@FLAG2@".into()));
+        assert_eq!(app.flag_order, ["@I4@"]);
     }
 
     #[test]
