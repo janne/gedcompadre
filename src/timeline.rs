@@ -1,13 +1,16 @@
 use crate::archive::MONTHS;
 use crate::archive::{Archive, Event, Person};
 use eframe::egui;
-#[derive(Default)]
+#[derive(Default, Debug)]
 struct Entry {
     title: String,
     date: String,
     order: Option<u32>,
+    /// The place, with a map link when its coordinates are known.
+    place: Option<(String, Option<String>)>,
     lines: Vec<String>,
-    sources: Vec<String>,
+    /// Each citation's text and a link to the page at an archive service.
+    sources: Vec<(String, Option<String>)>,
 }
 #[derive(Default)]
 struct Card {
@@ -70,17 +73,23 @@ impl Card {
     fn include(&mut self, db: &Archive, event: &Event, partners: Option<&str>) {
         let is_note = event.label == "Textnotis";
         let mut entry = Entry {
-            title: if is_note && partners.is_some() {
-                "Familjenotis"
+            title: if !event.kind.is_empty() {
+                event.kind.clone()
+            } else if is_note && partners.is_some() {
+                "Familjenotis".into()
             } else {
-                event.label
-            }
-            .into(),
+                event.label.into()
+            },
             date: event.date.clone(),
             order: ged_order(&event.date),
             ..Default::default()
         };
-        add(&mut entry.lines, &event.place);
+        if !event.place.trim().is_empty() {
+            let link = event.map.map(|(lat, lon)| {
+                format!("https://www.google.com/maps/search/?api=1&query={lat},{lon}")
+            });
+            entry.place = Some((event.place.trim().to_owned(), link));
+        }
         let detail = if is_note {
             db.notes.get(&event.detail).unwrap_or(&event.detail)
         } else {
@@ -98,8 +107,9 @@ impl Card {
             add(&mut lines, db.sources.get(&c.source).unwrap_or(&c.source));
             add(&mut lines, &c.page);
             add(&mut lines, &c.quote);
-            if !lines.is_empty() {
-                entry.sources.push(lines.join("\n"));
+            let link = c.image.as_ref().and_then(|i| i.url());
+            if !lines.is_empty() || link.is_some() {
+                entry.sources.push((lines.join("\n"), link));
             }
         }
         if is_note {
@@ -113,16 +123,37 @@ fn entry_ui(ui: &mut egui::Ui, e: &Entry) {
     if !e.date.is_empty() {
         ui.label(&e.date);
     }
+    match &e.place {
+        Some((place, Some(link))) => {
+            ui.hyperlink_to(place, link)
+                .on_hover_text("Visa platsen i Google Maps");
+        }
+        Some((place, None)) => {
+            ui.label(place);
+        }
+        None => {}
+    }
     for line in &e.lines {
         ui.label(line);
     }
     if !e.sources.is_empty() {
         ui.collapsing(format!("Källhänvisningar ({})", e.sources.len()), |ui| {
-            for (i, s) in e.sources.iter().enumerate() {
+            for (i, (s, link)) in e.sources.iter().enumerate() {
                 if i > 0 {
                     ui.separator();
                 }
-                ui.label(s);
+                if !s.is_empty() {
+                    ui.label(s);
+                }
+                if let Some(link) = link {
+                    let service = if link.contains("arkivdigital") {
+                        "ArkivDigital"
+                    } else {
+                        "Riksarkivet"
+                    };
+                    ui.hyperlink_to(format!("Visa bilden hos {service}"), link)
+                        .on_hover_text(link);
+                }
             }
         });
     }
@@ -206,8 +237,14 @@ impl Timeline {
                             .find(|s| !s.is_empty())
                             .map(|s| s.lines().next().unwrap_or(""))
                             .unwrap_or("");
-                        let label = if preview.is_empty() { &n.title } else { preview };
-                        let label = one_line(ui, label);
+                        // Disgen's note types other than plain text lead the line.
+                        let typed = !matches!(n.title.as_str(), "Textnotis" | "Familjenotis");
+                        let label = match (preview.is_empty(), typed) {
+                            (true, _) => n.title.clone(),
+                            (false, true) => format!("{}: {preview}", n.title),
+                            (false, false) => preview.to_owned(),
+                        };
+                        let label = one_line(ui, &label);
                         ui.push_id(i, |ui| {
                             ui.collapsing(label, |ui| {
                                 ui.small(&n.title);
@@ -234,8 +271,8 @@ mod tests {
             let e = &card.events[0];
             assert_eq!((&e.title[..], &e.date[..]), ("Vigsel", "8 juni 1900"));
             assert!(e.lines.contains(&format!("Med {partner}")));
-            assert!(e.lines.contains(&"Lund".into()));
-            assert_eq!(e.sources, ["Kyrkbok\ns. 8\nCitat"]);
+            assert_eq!(e.place, Some(("Lund".into(), None)));
+            assert_eq!(e.sources, [("Kyrkbok\ns. 8\nCitat".into(), None)]);
             assert!(
                 card.notes
                     .iter()
@@ -243,8 +280,38 @@ mod tests {
             );
             if id == "@A@" {
                 assert_eq!(card.notes[0].lines[0], "Första raden.\n\nNytt stycke.");
-                assert_eq!(card.notes[0].sources, ["Boken"]);
+                assert_eq!(card.notes[0].sources, [("Boken".into(), None)]);
             }
         }
+    }
+    #[test]
+    fn links_places_to_the_map_and_citations_to_archive_pictures() {
+        let input = "0 @A@ INDI\n1 NAME Ada\n1 BIRT\n2 PLAC Möklinta (U)\n3 _PLACE @P1@\n\
+            2 SOUR @S@\n3 PAGE Bild 24\n3 _IMAGE v94676.b24.s20\n4 TYPE ArkivDigital\n\
+            1 DEAT\n2 PLAC Malmö\n3 MAP\n4 LATI N55.6\n4 LONG E13.0\n\
+            1 NOTE Denna gren från Dis\n2 _TYPE Referens\n\
+            0 @S@ SOUR\n1 TITL Dopbok\n0 @P1@ _PLACE\n1 NAME Möklinta\n1 MAP\n2 LATI N60.08\n2 LONG E16.54\n";
+        let db = crate::archive::parse(input).unwrap();
+        let card = Card::from_gedcom(&db, &db.people["@A@"]);
+        let place = |i: usize| card.events[i].place.clone().unwrap();
+        assert_eq!(
+            place(0),
+            (
+                "Möklinta (U)".into(),
+                Some("https://www.google.com/maps/search/?api=1&query=60.08,16.54".into())
+            )
+        );
+        assert_eq!(
+            place(1).1.as_deref(),
+            Some("https://www.google.com/maps/search/?api=1&query=55.6,13")
+        );
+        assert_eq!(
+            card.events[0].sources,
+            [(
+                "Dopbok\nBild 24".into(),
+                Some("https://www.arkivdigital.se/aid/show/v94676.b24.s20".into())
+            )]
+        );
+        assert_eq!(card.notes[0].title, "Referens");
     }
 }

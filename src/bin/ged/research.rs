@@ -232,9 +232,19 @@ pub fn duplicates(db: &Archive) -> Value {
         }
     }
     let mut pairs = BTreeMap::<(&str, &str), Vec<String>>::new();
+    // Pairs marked in Disgen as different people (_NODUP) are left out.
+    let marked = |a: &str, b: &str| {
+        db.people[a].not_duplicates.iter().any(|x| x == b)
+            || db.people[b].not_duplicates.iter().any(|x| x == a)
+    };
+    let mut not_duplicates = BTreeSet::new();
     for ((_, clue), ids) in buckets {
         for (i, &a) in ids.iter().enumerate() {
             for &b in &ids[i + 1..] {
+                if marked(a, b) {
+                    not_duplicates.insert((a, b));
+                    continue;
+                }
                 pairs.entry((a, b)).or_default().push(clue.clone());
             }
         }
@@ -250,7 +260,7 @@ pub fn duplicates(db: &Archive) -> Value {
         if a.sex.is_some() && b.sex.is_some() && a.sex!=b.sex {differences.push(json!({"field":"Kön","left":a.sex,"right":b.sex}));}
         json!({"left":person_json(a),"right":person_json(b),"evidence":evidence,"differences":differences})
     }).collect();
-    json!({"count":candidates.len(),"candidates":candidates})
+    json!({"count":candidates.len(),"candidates":candidates,"marked_not_duplicates":not_duplicates.len()})
 }
 
 // Inspect links before the display parser normalizes missing and repeated family links.
@@ -386,6 +396,10 @@ pub fn print(command: &str, value: &Value) {
         }
         "duplicates" => {
             println!("{} kandidatpar", value["count"]);
+            let marked = value["marked_not_duplicates"].as_u64().unwrap_or(0);
+            if marked > 0 {
+                println!("{marked} par som Disgen markerat som olika personer är borttagna");
+            }
             for pair in value["candidates"].as_array().unwrap() {
                 println!("{} ↔ {}", label(&pair["left"]), label(&pair["right"]));
                 println!("  Gemensamt: {}", pair["evidence"]);
