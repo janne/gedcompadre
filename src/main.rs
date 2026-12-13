@@ -96,6 +96,12 @@ struct Explorer {
     /// that person, the next hit replaces it in the history, so typing an
     /// ID letter by letter leaves one step back to where the search began.
     search_shown: Option<String>,
+    /// The Disgen flag picked in the tree's flag menu.
+    marked_flag: Option<String>,
+    /// The people who have the picked flag, outlined in the tree.
+    marked: std::collections::HashSet<String>,
+    /// How many people have each flag, counted when the menu first opens.
+    flag_counts: std::collections::HashMap<String, usize>,
 }
 impl Explorer {
     fn new(argument: Option<PathBuf>, storage: Option<&dyn eframe::Storage>) -> Self {
@@ -365,6 +371,78 @@ impl Explorer {
             ));
         } else {
             self.camera = target;
+        }
+    }
+    fn mark_flag(&mut self, flag: Option<String>) {
+        self.marked = match &flag {
+            Some(flag) => self
+                .db
+                .people
+                .values()
+                .filter(|p| p.flags.contains(flag))
+                .map(|p| p.id.clone())
+                .collect(),
+            None => Default::default(),
+        };
+        self.marked_flag = flag;
+    }
+    /// The flag menu: every flag in Disgen's order under its headings, with
+    /// how many people have it. The picked flag outlines its people in the tree.
+    fn flag_menu(&mut self, ui: &mut Ui) {
+        if self.db.flags.is_empty() {
+            return;
+        }
+        if self.flag_counts.is_empty() {
+            for p in self.db.people.values() {
+                for flag in &p.flags {
+                    *self.flag_counts.entry(flag.clone()).or_default() += 1;
+                }
+            }
+        }
+        let mut flag = self.marked_flag.clone();
+        let selected = match flag.as_ref().and_then(|id| self.db.flags.get(id)) {
+            Some(f) => {
+                let label = f.label();
+                let short: String = label.chars().take(26).collect();
+                let short = if short.len() < label.len() {
+                    format!("{}…", short.trim_end())
+                } else {
+                    label
+                };
+                let shown = self
+                    .marked
+                    .iter()
+                    .filter(|id| self.layout.positions.contains_key(*id))
+                    .count();
+                format!("{short} ({shown} i trädet)")
+            }
+            None => "Flagga".into(),
+        };
+        egui::ComboBox::from_id_salt("flagga")
+            .selected_text(selected)
+            .height(520.)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut flag, None, "Ingen flagga");
+                let mut flags: Vec<_> = self.db.flags.iter().collect();
+                flags.sort_by_cached_key(|(_, f)| f.name.to_lowercase());
+                for (id, f) in flags {
+                    if f.is_heading() {
+                        ui.add_space(6.);
+                        ui.small(f.label());
+                        continue;
+                    }
+                    let count = self.flag_counts.get(id).copied().unwrap_or(0);
+                    ui.selectable_value(
+                        &mut flag,
+                        Some(id.clone()),
+                        format!("{} ({count})", f.label()),
+                    );
+                }
+            })
+            .response
+            .on_hover_text("Visa vilka i trädet som har en Disgen-flagga");
+        if flag != self.marked_flag {
+            self.mark_flag(flag);
         }
     }
     fn run_search(&mut self) {
@@ -761,6 +839,7 @@ impl eframe::App for Explorer {
         self.receive_disgen(ctx);
         let mut next = None;
         let mut refocus = None;
+        let mut mark = None;
         egui::TopBottomPanel::top("huvud")
             .frame(egui::Frame::NONE.fill(INK).inner_margin(14))
             .show(ctx, |ui| {
@@ -883,6 +962,46 @@ impl eframe::App for Explorer {
                             ui.small(format!("Personkort  ·  {}", p.id.trim_matches('@')));
                             ui.label(title(&p.name, 25.));
                             ui.label(RichText::new(p.lifespan()).color(INK));
+                            let flags: Vec<_> = p
+                                .flags
+                                .iter()
+                                .filter_map(|id| self.db.flags.get(id).map(|f| (id, f)))
+                                .filter(|(_, f)| !f.is_heading())
+                                .collect();
+                            if !flags.is_empty() {
+                                ui.add_space(4.);
+                            }
+                            for (id, f) in flags {
+                                ui.horizontal_wrapped(|ui| {
+                                    let (dot, _) = ui.allocate_exact_size(
+                                        egui::vec2(10., 10.),
+                                        egui::Sense::hover(),
+                                    );
+                                    let color = f.color.map_or(palette::MUTED, |c| {
+                                        egui::Color32::from_rgb(
+                                            c as u8,
+                                            (c >> 8) as u8,
+                                            (c >> 16) as u8,
+                                        )
+                                    });
+                                    ui.painter().circle_filled(dot.center(), 4., color);
+                                    let marked = self.marked_flag.as_ref() == Some(id);
+                                    let text = RichText::new(f.label()).small();
+                                    let text = if marked {
+                                        text.color(palette::MARK).strong()
+                                    } else {
+                                        text
+                                    };
+                                    let hint = if marked {
+                                        "Sluta markera flaggan i trädet"
+                                    } else {
+                                        "Markera alla med flaggan i trädet"
+                                    };
+                                    if ui.link(text).on_hover_text(hint).clicked() {
+                                        mark = Some((!marked).then(|| id.clone()));
+                                    }
+                                });
+                            }
                             self.gallery.show(ui, &p.id);
                             self.timeline.show(ui, &self.db, p);
                             let siblings: std::collections::BTreeSet<_> = p
@@ -907,6 +1026,9 @@ impl eframe::App for Explorer {
             });
         if let Some(id) = next.take() {
             self.chosen = id;
+        }
+        if let Some(flag) = mark {
+            self.mark_flag(flag);
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(PAPER))
@@ -973,6 +1095,7 @@ impl eframe::App for Explorer {
                                 self.side_depth,
                             );
                         }
+                        self.flag_menu(ui);
                         if ui.button("−").on_hover_text("Zooma ut").clicked() {
                             self.transition = None;
                             self.camera.zoom(0.8, egui::Vec2::ZERO);
@@ -1020,6 +1143,7 @@ impl eframe::App for Explorer {
                     &self.db.people[&self.selected],
                     &self.chosen,
                     &self.layout,
+                    &self.marked,
                     fit,
                     &mut self.camera,
                     &mut self.transition,
@@ -1140,6 +1264,25 @@ mod tests {
         assert_eq!(Explorer::new(Some(other), Some(&storage)).selected, "@A@");
         std::fs::write(path, "0 @A@ INDI").unwrap();
         assert_eq!(Explorer::new(None, Some(&storage)).selected, "@A@");
+    }
+
+    #[test]
+    fn picking_a_flag_marks_everyone_who_has_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.ged");
+        std::fs::write(
+            &path,
+            "0 HEAD\n1 _HOME @A@\n0 @A@ INDI\n1 _FLAG @FLAG1@\n0 @B@ INDI\n\
+             0 @C@ INDI\n1 _FLAG @FLAG1@\n0 @FLAG1@ _FLAGDEF\n1 NAME Y Soldat\n",
+        )
+        .unwrap();
+        let mut app = Explorer::new(Some(path), None);
+        app.mark_flag(Some("@FLAG1@".into()));
+        let mut marked: Vec<_> = app.marked.iter().map(String::as_str).collect();
+        marked.sort();
+        assert_eq!(marked, ["@A@", "@C@"]);
+        app.mark_flag(None);
+        assert!(app.marked.is_empty());
     }
 
     #[test]

@@ -141,6 +141,7 @@ pub fn show(
     p: &Person,
     chosen: &str,
     layout: &Layout,
+    marked: &std::collections::HashSet<String>,
     fit: bool,
     camera: &mut Camera,
     transition: &mut Option<Transition>,
@@ -199,6 +200,7 @@ pub fn show(
                     &db.people[old_id],
                     "",
                     old_layout,
+                    marked,
                     old,
                     false,
                     portraits,
@@ -215,7 +217,7 @@ pub fn show(
     let mut painter = painter;
     painter.multiply_opacity(opacity);
     paint_tree(
-        &painter, &response, db, p, chosen, layout, *camera, true, portraits,
+        &painter, &response, db, p, chosen, layout, marked, *camera, true, portraits,
     )
     .or(keyed)
 }
@@ -288,6 +290,7 @@ fn paint_tree(
     p: &Person,
     chosen: &str,
     layout: &Layout,
+    marked: &std::collections::HashSet<String>,
     camera: Camera,
     interactive: bool,
     portraits: &mut Portraits,
@@ -431,7 +434,12 @@ fn paint_tree(
             chosen_rect = Some(rect);
         }
         let border_width = if on_path { 3.0 } else { 1.0 };
+        let flagged = marked.contains(id);
         if overview {
+            // Zoomed out the flagged cards get a wide frame to stand out.
+            if flagged {
+                markers.add_colored_rect(rect.expand(3.), palette::MARK);
+            }
             markers.add_colored_rect(rect, outline);
             let interior = rect.shrink(border_width);
             if interior.is_positive() {
@@ -454,6 +462,14 @@ fn paint_tree(
             Stroke::new(border_width, outline),
             StrokeKind::Inside,
         );
+        if flagged {
+            painter.rect_stroke(
+                rect.expand(1.),
+                7.,
+                Stroke::new(3.5_f32, palette::MARK),
+                StrokeKind::Outside,
+            );
+        }
         let fg = if focused { palette::SURFACE } else { INK };
         let s = camera.scale;
         // Text placement depends only on whether a portrait exists, so it
