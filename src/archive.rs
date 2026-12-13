@@ -21,6 +21,8 @@ pub struct Person {
     pub households: Vec<String>,
     search_names: Vec<(String, String)>,
     pedigrees: HashMap<String, String>,
+    /// Disgen flags (`_FLAG`), as ids into `Archive::flags`.
+    pub flags: Vec<String>,
 }
 #[derive(Default)]
 pub struct MediaRef {
@@ -153,6 +155,54 @@ pub struct Family {
     pub adults: Vec<String>,
     pub children: Vec<String>,
 }
+/// A Disgen flag (`_FLAGDEF`), which marks people for the researcher.
+#[derive(Default)]
+pub struct Flag {
+    /// The text as Disgen has it, with its sort mark first.
+    pub name: String,
+    /// A Windows colour value (0x00BBGGRR), when Disgen has one.
+    pub color: Option<u32>,
+}
+impl Flag {
+    /// The text without the marks that only order the flags in Disgen: a
+    /// leading sort character such as "1", "X" or "Y", and the person
+    /// number after a branch mark like "[JF] 4471". Headings such as
+    /// "----- Blandade uppgifter -----" keep only their words.
+    pub fn label(&self) -> String {
+        let mut rest = self.name.trim();
+        if let Some((first, after)) = rest.split_once(char::is_whitespace)
+            && (first.chars().count() == 1 || first.bytes().all(|b| b.is_ascii_digit()))
+        {
+            rest = after.trim_start();
+        }
+        let mut text = String::new();
+        if rest.starts_with('[')
+            && let Some(end) = rest.find(']')
+        {
+            text.push_str(&rest[..=end]);
+            rest = &rest[end + 1..];
+        }
+        let trimmed = rest.trim_start();
+        let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
+        let number_first = digits > 0
+            && (!text.is_empty() || digits >= 2)
+            && trimmed[digits..].starts_with(char::is_whitespace);
+        if number_first {
+            rest = &trimmed[digits..];
+        }
+        text.push(' ');
+        text.push_str(rest);
+        let words: Vec<&str> = text
+            .split_whitespace()
+            .filter(|w| w.len() < 3 || !w.chars().all(|c| c == '-'))
+            .collect();
+        words.join(" ")
+    }
+    /// A flag that only heads a group in Disgen's list.
+    pub fn is_heading(&self) -> bool {
+        self.name.contains("---")
+    }
+}
 #[derive(Default)]
 pub struct Archive {
     /// The GEDCOM version in the header, e.g. "5.5.1" or "7.0".
@@ -163,6 +213,7 @@ pub struct Archive {
     pub notes: HashMap<String, String>,
     pub people: HashMap<String, Person>,
     pub families: HashMap<String, Family>,
+    pub flags: HashMap<String, Flag>,
     pub order: Vec<String>,
     pub home: String,
 }
@@ -387,6 +438,7 @@ fn read_record(db: &mut Archive, record: &[Line]) -> Result<(), String> {
                     }
                     "FAMS" => add(&mut p.households, field.value),
                     "OBJE" => p.media.push(media(field, sub)),
+                    "_FLAG" => add(&mut p.flags, field.value),
                     _ => p.events.extend(event(field, sub)),
                 }
             }
@@ -416,6 +468,20 @@ fn read_record(db: &mut Archive, record: &[Line]) -> Result<(), String> {
         }
         "OBJE" => {
             db.objects.insert(id.into(), media(head, body));
+        }
+        "_FLAGDEF" => {
+            let value = |tag| {
+                fields(body)
+                    .find(|(f, _)| f.tag == tag)
+                    .map(|(f, _)| f.value.trim())
+            };
+            db.flags.insert(
+                id.into(),
+                Flag {
+                    name: value("NAME").unwrap_or_default().into(),
+                    color: value("_COLOR").and_then(|c| c.parse().ok()),
+                },
+            );
         }
         "NOTE" | "SNOTE" => {
             db.notes.insert(
@@ -942,5 +1008,29 @@ mod gedcom7_tests {
         assert_eq!(picture.title, "Porträtt");
         assert!(picture.primary);
         assert!(is_zip(Path::new("Disgen.gdz")) && is_zip(Path::new("a.ZIP")));
+    }
+}
+
+#[cfg(test)]
+mod flag_tests {
+    use super::*;
+    #[test]
+    fn reads_disgen_flags_and_cleans_their_text() {
+        let db = parse(
+            "0 @I1@ INDI\n1 NAME Ada\n1 _FLAG @FLAG1@\n1 _FLAG @FLAG2@\n\
+             0 @FLAG1@ _FLAGDEF\n1 NAME Y [JF] 4471 Hasse Alfredsson - humorist\n1 _COLOR 255\n\
+             0 @FLAG2@ _FLAGDEF\n1 NAME X 000  Anbyte\n\
+             0 @FLAG3@ _FLAGDEF\n1 NAME Z ----- Mera sökuppgifter -----\n\
+             0 @FLAG4@ _FLAGDEF\n1 NAME Z PRIO 1 Vidare forskning\n",
+        )
+        .unwrap();
+        assert_eq!(db.people["@I1@"].flags, ["@FLAG1@", "@FLAG2@"]);
+        let label = |id: &str| db.flags[id].label();
+        assert_eq!(label("@FLAG1@"), "[JF] Hasse Alfredsson - humorist");
+        assert_eq!(db.flags["@FLAG1@"].color, Some(255));
+        assert_eq!(label("@FLAG2@"), "Anbyte");
+        assert_eq!(label("@FLAG3@"), "Mera sökuppgifter");
+        assert!(db.flags["@FLAG3@"].is_heading());
+        assert_eq!(label("@FLAG4@"), "PRIO 1 Vidare forskning");
     }
 }

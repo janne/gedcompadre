@@ -147,21 +147,53 @@ impl Timeline {
             self.card = Card::from_gedcom(db, p);
             self.person.clone_from(&p.id);
         }
-        crate::heading(ui, "Tidslinje");
-        if self.card.events.is_empty() {
-            ui.small("Inga registrerade livshändelser.");
+        // The card opens short: the main facts, then the whole timeline
+        // folded away with the notes. Baptism and burial stand in for a
+        // missing birth or death.
+        let has = |label: &str| self.card.events.iter().any(|e| e.title == label);
+        let mut main = vec!["Födelse", "Vigsel", "Död", "Yrke"];
+        if !has("Födelse") {
+            main.push("Dop");
         }
-        let mut undated = false;
-        for (i, e) in self.card.events.iter().enumerate() {
-            if e.order.is_none() && !undated {
-                ui.small("Utan känt sorteringsdatum");
-                undated = true;
-            }
-            ui.push_id((&p.id, "event", i), |ui| {
+        if !has("Död") {
+            main.push("Begravning");
+        }
+        let facts: Vec<_> = self
+            .card
+            .events
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| main.contains(&e.title.as_str()))
+            .collect();
+        ui.add_space(6.);
+        for (i, e) in &facts {
+            ui.push_id((&p.id, "fact", i), |ui| {
                 ui.add_space(4.);
                 ui.label(egui::RichText::new(&e.title).strong().color(crate::INK));
                 entry_ui(ui, e);
             });
+        }
+        if self.card.events.is_empty() {
+            ui.small("Inga registrerade livshändelser.");
+        } else {
+            ui.add_space(8.);
+            // A fixed id keeps the timeline open or closed from person to person.
+            egui::CollapsingHeader::new(format!("Tidslinje ({})", self.card.events.len()))
+                .id_salt("tidslinje")
+                .show(ui, |ui| {
+                    let mut undated = false;
+                    for (i, e) in self.card.events.iter().enumerate() {
+                        if e.order.is_none() && !undated {
+                            ui.small("Utan känt sorteringsdatum");
+                            undated = true;
+                        }
+                        ui.push_id((&p.id, "event", i), |ui| {
+                            ui.add_space(4.);
+                            ui.label(egui::RichText::new(&e.title).strong().color(crate::INK));
+                            entry_ui(ui, e);
+                        });
+                    }
+                });
         }
         if !self.card.notes.is_empty() {
             ui.add_space(8.);

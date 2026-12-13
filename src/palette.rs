@@ -18,6 +18,8 @@ pub const ROSE: Color32 = Color32::from_rgb(240, 222, 216);
 pub const ROSE_EDGE: Color32 = Color32::from_rgb(178, 147, 139);
 pub const PLUM: Color32 = Color32::from_rgb(105, 68, 73);
 pub const BRASS: Color32 = Color32::from_rgb(220, 196, 148);
+/// The frame around people with the flag picked in the flag menu.
+pub const MARK: Color32 = Color32::from_rgb(214, 132, 28);
 
 pub fn visuals() -> Visuals {
     let mut visuals = Visuals::light();
