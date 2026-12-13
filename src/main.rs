@@ -551,14 +551,35 @@ impl Explorer {
         }
         let anchor = menu.rect.union(button.rect);
         let mut step = None;
+        // While the list is open the arrow keys step through it instead of
+        // the tree, unless a text field such as the search has the keys.
+        let typing = ui.memory(|m| m.focused().is_some());
+        if !typing {
+            ui.input_mut(|i| {
+                use egui::{Key, Modifiers};
+                if i.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                    step = Some(false);
+                } else if i.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                    step = Some(true);
+                } else if i.consume_key(Modifiers::NONE, Key::Enter)
+                    || i.consume_key(Modifiers::NONE, Key::Escape)
+                {
+                    self.flag_list_open = false;
+                    self.flag_shown = None;
+                }
+            });
+            if !self.flag_list_open {
+                return;
+            }
+        }
         let mut pick = None;
         let follow = self.flag_follow;
         let rect = popup(ui, "flaggträffar", anchor, anchor.width().max(340.), |ui| {
             ui.horizontal(|ui| {
-                if icon_button(ui, n > 1, Icon::Up, "Föregående med flaggan") {
+                if icon_button(ui, n > 1, Icon::Up, "Föregående med flaggan (↑)") {
                     step = Some(false);
                 }
-                if icon_button(ui, n > 1, Icon::Down, "Nästa med flaggan") {
+                if icon_button(ui, n > 1, Icon::Down, "Nästa med flaggan (↓)") {
                     step = Some(true);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
