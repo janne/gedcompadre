@@ -511,11 +511,22 @@ impl Explorer {
                         continue;
                     }
                     let count = self.flag_counts.get(id).copied().unwrap_or(0);
-                    ui.selectable_value(
-                        &mut flag,
-                        Some(id.clone()),
-                        format!("{} ({count})", f.label()),
+                    // Room before the text for the flag's colour, as on the card.
+                    let mut text = egui::text::LayoutJob::default();
+                    text.append(
+                        &format!("{} ({count})", f.label()),
+                        DOT_ROOM,
+                        egui::TextFormat::simple(
+                            egui::TextStyle::Button.resolve(ui.style()),
+                            ui.visuals().text_color(),
+                        ),
                     );
+                    let row = ui.selectable_value(&mut flag, Some(id.clone()), text);
+                    let centre = egui::pos2(
+                        row.rect.left() + ui.spacing().button_padding.x + 5.,
+                        row.rect.center().y,
+                    );
+                    ui.painter().circle_filled(centre, 4., flag_color(f));
                 }
             })
             .response)
@@ -986,6 +997,15 @@ fn button_high<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     })
     .inner
 }
+/// The space before a flag's text where its colour dot goes.
+const DOT_ROOM: f32 = 16.;
+/// A flag's colour in Disgen, from a Windows 0x00BBGGRR value, or a muted
+/// grey for a flag without one.
+fn flag_color(f: &archive::Flag) -> egui::Color32 {
+    f.color.map_or(palette::MUTED, |c| {
+        egui::Color32::from_rgb(c as u8, (c >> 8) as u8, (c >> 16) as u8)
+    })
+}
 fn history_arrow(ui: &mut Ui, enabled: bool, forward: bool, label: &str) -> bool {
     let response = ui.add_enabled(
         enabled,
@@ -1192,14 +1212,7 @@ impl eframe::App for Explorer {
                                         egui::vec2(10., 10.),
                                         egui::Sense::hover(),
                                     );
-                                    let color = f.color.map_or(palette::MUTED, |c| {
-                                        egui::Color32::from_rgb(
-                                            c as u8,
-                                            (c >> 8) as u8,
-                                            (c >> 16) as u8,
-                                        )
-                                    });
-                                    ui.painter().circle_filled(dot.center(), 4., color);
+                                    ui.painter().circle_filled(dot.center(), 4., flag_color(f));
                                     let marked = self.marked_flag.as_ref() == Some(id);
                                     let text = RichText::new(f.label()).small();
                                     let text = if marked {
