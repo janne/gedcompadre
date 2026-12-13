@@ -1252,6 +1252,10 @@ impl eframe::App for Explorer {
                 let mut fit = false;
                 egui::Frame::NONE.inner_margin(10).show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
+                        // A fixed row height centres every control on the same
+                        // line; otherwise each one makes the row a little
+                        // taller and the next one sits a little lower.
+                        ui.set_row_height(36.);
                         ui.label(title("Släktträd", 22.));
                         if history_arrow(ui, !self.back.is_empty(), false, "Bakåt") {
                             let id = self.back.pop().unwrap();
