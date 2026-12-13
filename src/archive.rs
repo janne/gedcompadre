@@ -174,39 +174,53 @@ pub struct Flag {
     pub color: Option<u32>,
 }
 impl Flag {
-    /// The text without the marks that only order the flags in Disgen: a
-    /// leading sort character such as "1", "X" or "Y", and the person
-    /// number after a branch mark like "[JF] 4471". Headings such as
-    /// "----- Blandade uppgifter -----" keep only their words.
-    pub fn label(&self) -> String {
+    /// The flag text in its parts: the branch mark such as "[JF]", the
+    /// person number Disgen users write after it (or first, when it has at
+    /// least two digits) and the rest. A leading sort character such as
+    /// "1", "X" or "Y" only orders the flags in Disgen and is dropped.
+    fn parts(&self) -> (&str, Option<&str>, &str) {
         let mut rest = self.name.trim();
         if let Some((first, after)) = rest.split_once(char::is_whitespace)
             && (first.chars().count() == 1 || first.bytes().all(|b| b.is_ascii_digit()))
         {
             rest = after.trim_start();
         }
-        let mut text = String::new();
+        let mut mark = "";
         if rest.starts_with('[')
             && let Some(end) = rest.find(']')
         {
-            text.push_str(&rest[..=end]);
+            mark = &rest[..=end];
             rest = &rest[end + 1..];
         }
         let trimmed = rest.trim_start();
         let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
         let number_first = digits > 0
-            && (!text.is_empty() || digits >= 2)
+            && (!mark.is_empty() || digits >= 2)
             && trimmed[digits..].starts_with(char::is_whitespace);
         if number_first {
-            rest = &trimmed[digits..];
+            return (mark, Some(&trimmed[..digits]), &trimmed[digits..]);
         }
-        text.push(' ');
-        text.push_str(rest);
+        (mark, None, rest)
+    }
+    /// The text without the sort mark and the person number. Headings such
+    /// as "----- Blandade uppgifter -----" keep only their words.
+    pub fn label(&self) -> String {
+        let (mark, _, rest) = self.parts();
+        let text = format!("{mark} {rest}");
         let words: Vec<&str> = text
             .split_whitespace()
             .filter(|w| w.len() < 3 || !w.chars().all(|c| c == '-'))
             .collect();
         words.join(" ")
+    }
+    /// The person the flag names by number, as in "X [JF] 12139 Anders
+    /// Lindberg", when that person is in the archive. Disgen's numbers are
+    /// its person IDs, with the first nine written I01 to I09.
+    pub fn person<'a>(&self, db: &'a Archive) -> Option<&'a str> {
+        let n: u32 = self.parts().1?.parse().ok()?;
+        [format!("@I{n}@"), format!("@I{n:02}@")]
+            .into_iter()
+            .find_map(|id| db.people.get_key_value(&id).map(|(k, _)| k.as_str()))
     }
     /// A flag that only heads a group in Disgen's list.
     pub fn is_heading(&self) -> bool {
@@ -253,7 +267,10 @@ impl ArchiveImage {
     pub fn url(&self) -> Option<String> {
         match self.service.as_str() {
             "ArkivDigital" => Some(format!("https://www.arkivdigital.se/aid/show/{}", self.id)),
-            "Riksarkivet" => Some(format!("https://sok.riksarkivet.se/bildvisning/{}", self.id)),
+            "Riksarkivet" => Some(format!(
+                "https://sok.riksarkivet.se/bildvisning/{}",
+                self.id
+            )),
             _ => None,
         }
     }
@@ -505,8 +522,8 @@ fn read_record(db: &mut Archive, record: &[Line]) -> Result<(), String> {
                     "_FLAG" => add(&mut p.flags, field.value),
                     "_NODUP" => add(&mut p.not_duplicates, field.value),
                     "REFN" => {
-                        let disgen = fields(sub)
-                            .any(|(f, _)| f.tag == "TYPE" && f.value.trim() == "Disgen");
+                        let disgen =
+                            fields(sub).any(|(f, _)| f.tag == "TYPE" && f.value.trim() == "Disgen");
                         if disgen && p.reference.is_empty() {
                             p.reference = field.value.trim().into();
                         }
@@ -1121,5 +1138,17 @@ mod flag_tests {
         assert_eq!(label("@FLAG3@"), "Mera sökuppgifter");
         assert!(db.flags["@FLAG3@"].is_heading());
         assert_eq!(label("@FLAG4@"), "PRIO 1 Vidare forskning");
+        assert_eq!(db.flags["@FLAG2@"].person(&db), None);
+        let named = parse(
+            "0 @I4471@ INDI\n0 @I07@ INDI\n\
+             0 @FLAG1@ _FLAGDEF\n1 NAME Y [JF] 4471 Hasse\n\
+             0 @FLAG2@ _FLAGDEF\n1 NAME X [JM]7 Moster\n\
+             0 @FLAG3@ _FLAGDEF\n1 NAME 1 JF Johnnys Farsanor\n",
+        )
+        .unwrap();
+        let person = |id: &str| named.flags[id].person(&named);
+        assert_eq!(person("@FLAG1@"), Some("@I4471@"));
+        assert_eq!(person("@FLAG2@"), Some("@I07@"));
+        assert_eq!(person("@FLAG3@"), None);
     }
 }
