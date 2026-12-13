@@ -497,7 +497,7 @@ impl Explorer {
             }
             None => "Flagga".into(),
         };
-        let menu = egui::ComboBox::from_id_salt("flagga")
+        let menu = button_high(ui, |ui| egui::ComboBox::from_id_salt("flagga")
             .selected_text(selected)
             .height(520.)
             .show_ui(ui, |ui| {
@@ -518,8 +518,8 @@ impl Explorer {
                     );
                 }
             })
-            .response
-            .on_hover_text("Visa vilka som har en Disgen-flagga och gå till dem");
+            .response)
+        .on_hover_text("Visa vilka som har en Disgen-flagga och gå till dem");
         // The flag menu opens where the list would be.
         if menu.clicked() {
             self.flag_list_open = false;
@@ -974,6 +974,18 @@ fn clicked_outside(ui: &Ui, list: egui::Rect, anchor: egui::Rect) -> bool {
                 .is_some_and(|p| !list.contains(p) && !anchor.contains(p))
     })
 }
+/// Lay out a ComboBox so that it lines up with the buttons beside it.
+/// egui centres a box as high as `interact_size` and draws the taller
+/// menu button down from its top, so it would sit lower than the buttons.
+fn button_high<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope(|ui| {
+        let height =
+            ui.text_style_height(&egui::TextStyle::Button) + 2. * ui.spacing().button_padding.y;
+        ui.spacing_mut().interact_size.y = height;
+        add(ui)
+    })
+    .inner
+}
 fn history_arrow(ui: &mut Ui, enabled: bool, forward: bool, label: &str) -> bool {
     let response = ui.add_enabled(
         enabled,
@@ -1280,7 +1292,8 @@ impl eframe::App for Explorer {
                         };
                         // The menu picks (hide siblings, depth) as one value.
                         let mut choice = previous;
-                        egui::ComboBox::from_id_salt("sidogrenar")
+                        button_high(ui, |ui| {
+                            egui::ComboBox::from_id_salt("sidogrenar")
                             .selected_text(selected)
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(&mut choice, (true, 0), "Inga syskon");
@@ -1291,7 +1304,8 @@ impl eframe::App for Explorer {
                                         group_label(depth),
                                     );
                                 }
-                            });
+                            })
+                        });
                         if choice != previous {
                             (self.hide_siblings, self.side_depth) = choice;
                             self.transition = None;
@@ -1329,7 +1343,7 @@ impl eframe::App for Explorer {
                             refocus = Some(self.chosen.clone());
                         }
                         ui.add_space(6.);
-                        self.search_field(ui);
+                        button_high(ui, |ui| self.search_field(ui));
                     });
                 });
                 ui.separator();
