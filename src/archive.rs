@@ -23,6 +23,10 @@ pub struct Person {
     pedigrees: HashMap<String, String>,
     /// Disgen flags (`_FLAG`), as ids into `Archive::flags`.
     pub flags: Vec<String>,
+    /// Disgen's reference number (`REFN` with `TYPE Disgen`), like "2:304".
+    pub reference: String,
+    /// People marked in Disgen as not the same person (`_NODUP`).
+    pub not_duplicates: Vec<String>,
 }
 #[derive(Default)]
 pub struct MediaRef {
@@ -39,6 +43,12 @@ pub struct Event {
     pub detail: String,
     pub notes: Vec<String>,
     pub sources: Vec<Citation>,
+    /// The place's latitude and longitude, from `MAP` or the place record.
+    pub map: Option<(f64, f64)>,
+    /// Disgen's place record (`_PLACE`) behind the place name.
+    place_record: String,
+    /// The kind of a note when it is not plain text, like "Referens".
+    pub kind: String,
 }
 impl Person {
     pub fn pedigree(&self, family: &str) -> &str {
@@ -214,6 +224,8 @@ pub struct Archive {
     pub people: HashMap<String, Person>,
     pub families: HashMap<String, Family>,
     pub flags: HashMap<String, Flag>,
+    /// Coordinates of Disgen's place records (`_PLACE`).
+    places: HashMap<String, (f64, f64)>,
     pub order: Vec<String>,
     pub home: String,
 }
@@ -227,6 +239,24 @@ pub struct Citation {
     pub source: String,
     pub page: String,
     pub quote: String,
+    /// The page as a picture at an archive service (`_IMAGE` with `TYPE`).
+    pub image: Option<ArchiveImage>,
+}
+/// A scanned page at ArkivDigital or Riksarkivet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArchiveImage {
+    pub service: String,
+    pub id: String,
+}
+impl ArchiveImage {
+    /// The page's address at the service, when it is one we know.
+    pub fn url(&self) -> Option<String> {
+        match self.service.as_str() {
+            "ArkivDigital" => Some(format!("https://www.arkivdigital.se/aid/show/{}", self.id)),
+            "Riksarkivet" => Some(format!("https://sok.riksarkivet.se/bildvisning/{}", self.id)),
+            _ => None,
+        }
+    }
 }
 
 struct Line<'a> {
@@ -285,6 +315,15 @@ fn citation(line: &Line, children: &[Line]) -> Citation {
         match field.tag {
             "PAGE" => result.page = text(field, sub),
             "TEXT" => result.quote = text(field, sub),
+            "_IMAGE" if !field.value.trim().is_empty() => {
+                let service = fields(sub)
+                    .find(|(f, _)| f.tag == "TYPE")
+                    .map_or("", |(f, _)| f.value.trim());
+                result.image = Some(ArchiveImage {
+                    service: service.into(),
+                    id: field.value.trim().into(),
+                });
+            }
             "DATA" => {
                 for (quote, sub) in fields(sub).filter(|(l, _)| l.tag == "TEXT") {
                     result.quote = text(quote, sub);
@@ -294,6 +333,21 @@ fn citation(line: &Line, children: &[Line]) -> Citation {
         }
     }
     result
+}
+
+/// Latitude and longitude from `LATI N58.40` and `LONG E15.61`.
+fn map(children: &[Line]) -> Option<(f64, f64)> {
+    let coordinate = |tag, positive, negative| {
+        let (f, _) = fields(children).find(|(f, _)| f.tag == tag)?;
+        let v = f.value.trim();
+        let sign = match v.chars().next()? {
+            c if c == positive => 1.,
+            c if c == negative => -1.,
+            _ => return None,
+        };
+        Some(sign * v[1..].trim().parse::<f64>().ok()?)
+    };
+    Some((coordinate("LATI", 'N', 'S')?, coordinate("LONG", 'E', 'W')?))
 }
 
 fn event(line: &Line, children: &[Line]) -> Option<Event> {
@@ -343,7 +397,17 @@ fn event(line: &Line, children: &[Line]) -> Option<Event> {
                 }
                 e.detail.push_str(&text(field, sub));
             }
-            "PLAC" => e.place = text(field, sub),
+            "PLAC" => {
+                e.place = text(field, sub);
+                for (part, sub) in fields(sub) {
+                    match part.tag {
+                        "MAP" => e.map = e.map.or_else(|| map(sub)),
+                        "_PLACE" => e.place_record = part.value.trim().into(),
+                        _ => {}
+                    }
+                }
+            }
+            "_TYPE" => e.kind = field.value.trim().into(),
             "TYPE" => {
                 if !e.detail.is_empty() {
                     e.detail.push('\n');
@@ -439,6 +503,14 @@ fn read_record(db: &mut Archive, record: &[Line]) -> Result<(), String> {
                     "FAMS" => add(&mut p.households, field.value),
                     "OBJE" => p.media.push(media(field, sub)),
                     "_FLAG" => add(&mut p.flags, field.value),
+                    "_NODUP" => add(&mut p.not_duplicates, field.value),
+                    "REFN" => {
+                        let disgen = fields(sub)
+                            .any(|(f, _)| f.tag == "TYPE" && f.value.trim() == "Disgen");
+                        if disgen && p.reference.is_empty() {
+                            p.reference = field.value.trim().into();
+                        }
+                    }
                     _ => p.events.extend(event(field, sub)),
                 }
             }
@@ -468,6 +540,13 @@ fn read_record(db: &mut Archive, record: &[Line]) -> Result<(), String> {
         }
         "OBJE" => {
             db.objects.insert(id.into(), media(head, body));
+        }
+        "_PLACE" => {
+            if let Some((_, sub)) = fields(body).find(|(f, _)| f.tag == "MAP")
+                && let Some(point) = map(sub)
+            {
+                db.places.insert(id.into(), point);
+            }
         }
         "_FLAGDEF" => {
             let value = |tag| {
@@ -533,6 +612,16 @@ pub fn parse(input: &str) -> Result<Archive, String> {
     }
     read_record(&mut db, &record)?;
     resolve_media(&mut db);
+    // Events without their own coordinates take their place record's.
+    let places = std::mem::take(&mut db.places);
+    let events = db
+        .people
+        .values_mut()
+        .flat_map(|p| &mut p.events)
+        .chain(db.families.values_mut().flat_map(|f| &mut f.events));
+    for e in events.filter(|e| e.map.is_none()) {
+        e.map = places.get(&e.place_record).copied();
+    }
     if db.order.is_empty() {
         return Err("Filen innehåller inga läsbara GEDCOM-personposter.".into());
     }
@@ -544,7 +633,7 @@ pub fn parse(input: &str) -> Result<Archive, String> {
         if p.search_names.is_empty() {
             p.search_names.push((p.name.clone(), String::new()));
         }
-        let suffix = format!("{} {}", p.id, p.years());
+        let suffix = format!("{} {} {}", p.id, p.reference, p.years());
         for (name, key) in &mut p.search_names {
             *key = search_key(&format!("{name} {suffix}"));
         }

@@ -113,7 +113,11 @@ fn pedigree_label(kind: &str) -> &str {
 }
 
 fn person_json(p: &Person) -> Value {
-    json!({"id": p.id.trim_matches('@'), "name":p.name,"years":p.years(),"death_recorded":p.death_recorded,"burial_recorded":p.burial_recorded})
+    let mut row = json!({"id": p.id.trim_matches('@'), "name":p.name,"years":p.years(),"death_recorded":p.death_recorded,"burial_recorded":p.burial_recorded});
+    if !p.reference.is_empty() {
+        row["disgen_reference"] = json!(p.reference);
+    }
+    row
 }
 
 fn relative_json(from: &Person, family: &str, role: &str, to: &Person) -> Value {

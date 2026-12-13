@@ -456,13 +456,14 @@ impl Explorer {
         } else {
             self.db.search(&self.query)
         };
-        // An exact person ID comes first, then exact names, then the rest
-        // in name order. "I1144", "i1144" and "@I1144@" all match @I1144@.
+        // An exact person ID or Disgen reference number comes first, then
+        // exact names, then the rest in name order. "I1144", "i1144" and
+        // "@I1144@" all match @I1144@, and "2:304" matches Disgen's 2:304.
         let q = self.query.trim().to_lowercase();
         let bare = q.trim_matches('@');
         let db = &self.db;
         self.hits.sort_by_key(|id| {
-            if id.trim_matches('@').to_lowercase() == bare {
+            if id.trim_matches('@').to_lowercase() == bare || db.people[id].reference == q {
                 0
             } else if db.people[id].name.to_lowercase() == q {
                 1
@@ -959,7 +960,13 @@ impl eframe::App for Explorer {
                     }
                     scroll.show(ui, |ui| {
                             ui.add_space(12.);
-                            ui.small(format!("Personkort  ·  {}", p.id.trim_matches('@')));
+                            let id = p.id.trim_matches('@');
+                            if p.reference.is_empty() {
+                                ui.small(format!("Personkort  ·  {id}"));
+                            } else {
+                                ui.small(format!("Personkort  ·  {id}  ·  Disgen {}", p.reference))
+                                    .on_hover_text("Referensnummer i Disgen");
+                            }
                             ui.label(title(&p.name, 25.));
                             ui.label(RichText::new(p.lifespan()).color(INK));
                             let flags: Vec<_> = p
