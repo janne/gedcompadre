@@ -111,8 +111,12 @@ struct Explorer {
     flag_order: Vec<String>,
     /// Where in `flag_order` the tree stands.
     flag_step: Option<usize>,
-    /// The person the flag arrows last showed, like `search_shown`.
+    /// The person the flag list last showed, like `search_shown`.
     flag_shown: Option<String>,
+    flag_list_open: bool,
+    flag_list_offset: f32,
+    /// Scroll the flag list to the focus after an arrow was used.
+    flag_follow: bool,
 }
 
 impl Explorer {
@@ -485,21 +489,15 @@ impl Explorer {
             Some(f) => {
                 let label = f.label();
                 let short: String = label.chars().take(26).collect();
-                let short = if short.len() < label.len() {
+                if short.len() < label.len() {
                     format!("{}…", short.trim_end())
                 } else {
                     label
-                };
-                let shown = self
-                    .marked
-                    .iter()
-                    .filter(|id| self.layout.positions.contains_key(*id))
-                    .count();
-                format!("{short} ({shown} i trädet)")
+                }
             }
             None => "Flagga".into(),
         };
-        egui::ComboBox::from_id_salt("flagga")
+        let menu = egui::ComboBox::from_id_salt("flagga")
             .selected_text(selected)
             .height(520.)
             .show_ui(ui, |ui| {
@@ -521,29 +519,83 @@ impl Explorer {
                 }
             })
             .response
-            .on_hover_text("Visa vilka i trädet som har en Disgen-flagga och gå till dem");
+            .on_hover_text("Visa vilka som har en Disgen-flagga och gå till dem");
+        // The flag menu opens where the list would be.
+        if menu.clicked() {
+            self.flag_list_open = false;
+        }
         if flag != self.marked_flag {
             self.mark_flag(flag);
             self.step_flag(None);
+            self.flag_list_open = true;
+            self.flag_list_offset = 0.;
         }
         if self.marked_flag.is_none() {
             return;
         }
-        if let Some(i) = self.flag_order.iter().position(|id| *id == self.selected) {
-            self.flag_step = Some(i);
-        }
-        let many = self.flag_order.len() > 1;
-        if icon_button(ui, many, Icon::Up, "Föregående med flaggan") {
-            self.step_flag(Some(false));
-        }
-        if icon_button(ui, many, Icon::Down, "Nästa med flaggan") {
-            self.step_flag(Some(true));
-        }
-        let counter = match self.flag_step {
-            Some(i) => format!("{} / {}", i + 1, self.flag_order.len()),
-            None => format!("{} st", self.flag_order.len()),
+        // Where the tree stands in the list, if the focus has the flag.
+        let current = self.flag_order.iter().position(|id| *id == self.selected);
+        let n = self.flag_order.len();
+        let counter = match current {
+            Some(i) => format!("{} / {n}", i + 1),
+            None => format!("{n} st"),
         };
-        ui.label(RichText::new(counter).color(palette::MUTED));
+        let button = ui
+            .selectable_label(self.flag_list_open, counter)
+            .on_hover_text("Visa alla med flaggan");
+        if button.clicked() {
+            self.flag_list_open = !self.flag_list_open;
+        }
+        if !self.flag_list_open {
+            return;
+        }
+        let anchor = menu.rect.union(button.rect);
+        let mut step = None;
+        let mut pick = None;
+        let follow = self.flag_follow;
+        let rect = popup(ui, "flaggträffar", anchor, anchor.width().max(340.), |ui| {
+            ui.horizontal(|ui| {
+                if icon_button(ui, n > 1, Icon::Up, "Föregående med flaggan") {
+                    step = Some(false);
+                }
+                if icon_button(ui, n > 1, Icon::Down, "Nästa med flaggan") {
+                    step = Some(true);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let counter = match current {
+                        Some(i) => format!("{} / {n} med flaggan", i + 1),
+                        None => format!("{n} med flaggan"),
+                    };
+                    ui.label(RichText::new(counter).color(palette::MUTED));
+                });
+            });
+            let mut offset = self.flag_list_offset;
+            pick = person_rows(
+                ui,
+                &self.db,
+                &self.flag_order,
+                current,
+                &mut offset,
+                follow,
+                "flaggträfflista",
+            );
+            self.flag_list_offset = offset;
+        });
+        self.flag_follow = step.is_some();
+        if let Some(forward) = step {
+            self.step_flag(Some(forward));
+        }
+        if let Some(i) = pick {
+            self.flag_step = Some(i);
+            let id = self.flag_order[i].clone();
+            let last = self.flag_shown.take();
+            self.show_in_turn(id.clone(), last.as_ref());
+            self.flag_shown = Some(id);
+        }
+        if clicked_outside(ui, rect, anchor) {
+            self.flag_list_open = false;
+            self.flag_shown = None;
+        }
     }
     fn run_search(&mut self) {
         self.find_hits();
@@ -576,78 +628,17 @@ impl Explorer {
     /// The hits as clickable rows, ten at a time, with the current one marked.
     /// Returns the row that was clicked.
     fn hit_rows(&mut self, ui: &mut Ui, follow: bool) -> Option<usize> {
-        const ROW: f32 = 26.;
-        const SHOWN: usize = 10;
-        let view = ROW * self.hits.len().min(SHOWN) as f32;
-        if follow {
-            let top = ROW * self.hit as f32;
-            self.list_offset = self.list_offset.clamp(top + ROW - view, top);
-        }
-        let mut picked = None;
-        ui.add_space(2.);
-        // The list's height counts the row spacing too, so rows sit edge to edge.
-        ui.spacing_mut().item_spacing.y = 0.;
-        let output = egui::ScrollArea::vertical()
-            .id_salt("sökträfflista")
-            .max_height(view)
-            .auto_shrink([false, true])
-            .vertical_scroll_offset(self.list_offset)
-            .show_rows(ui, ROW, self.hits.len(), |ui, rows| {
-                for i in rows {
-                    let p = &self.db.people[&self.hits[i]];
-                    let (rect, response) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), ROW),
-                        egui::Sense::click(),
-                    );
-                    if i == self.hit || response.hovered() {
-                        let fill = if i == self.hit {
-                            palette::SAGE_TINT
-                        } else {
-                            ui.visuals().widgets.hovered.weak_bg_fill
-                        };
-                        ui.painter().rect_filled(rect, 6, fill);
-                    }
-                    let years = ui.painter().layout_no_wrap(
-                        p.lifespan(),
-                        egui::TextStyle::Small.resolve(ui.style()),
-                        palette::MUTED,
-                    );
-                    let inner = rect.shrink2(egui::vec2(6., 0.));
-                    let name = ui.fonts(|f| {
-                        let mut job = egui::text::LayoutJob::simple_singleline(
-                            p.name.clone(),
-                            egui::TextStyle::Body.resolve(ui.style()),
-                            INK,
-                        );
-                        job.wrap = egui::text::TextWrapping::truncate_at_width(
-                            (inner.width() - years.size().x - 8.).max(30.),
-                        );
-                        f.layout_job(job)
-                    });
-                    let painter = ui.painter();
-                    painter.galley(
-                        egui::pos2(inner.left(), inner.center().y - name.size().y / 2.),
-                        name,
-                        INK,
-                    );
-                    painter.galley(
-                        egui::pos2(
-                            inner.right() - years.size().x,
-                            inner.center().y - years.size().y / 2.,
-                        ),
-                        years,
-                        palette::MUTED,
-                    );
-                    response.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &p.name)
-                    });
-                    if response.clicked() {
-                        picked = Some(i);
-                    }
-                }
-            });
-        self.list_offset = output.state.offset.y;
-        ui.add_space(4.);
+        let mut offset = self.list_offset;
+        let picked = person_rows(
+            ui,
+            &self.db,
+            &self.hits,
+            Some(self.hit),
+            &mut offset,
+            follow,
+            "sökträfflista",
+        );
+        self.list_offset = offset;
         picked
     }
     fn step_hit(&mut self, forward: bool) {
@@ -758,51 +749,29 @@ impl Explorer {
             self.list_open = !self.query.trim().is_empty();
         }
         if self.list_open && !self.query.trim().is_empty() {
-            let list = egui::Area::new(egui::Id::new("sökträffar"))
-                .order(egui::Order::Foreground)
-                .fixed_pos(anchor.left_bottom() + egui::vec2(0., 6.))
-                .show(ui.ctx(), |ui| {
-                    egui::Frame::NONE
-                        .fill(palette::SURFACE)
-                        .stroke(egui::Stroke::new(1_f32, palette::RULE))
-                        .corner_radius(12)
-                        .shadow(ui.visuals().popup_shadow)
-                        .inner_margin(egui::Margin::symmetric(8, 2))
-                        .show(ui, |ui| {
-                            ui.set_width(anchor.width() - 16.);
-                            ui.horizontal(|ui| {
-                                let many = self.hits.len() > 1;
-                                if icon_button(ui, many, Icon::Up, "Föregående träff (↑)") {
-                                    step = Some(false);
-                                }
-                                if icon_button(ui, many, Icon::Down, "Nästa träff (↓)") {
-                                    step = Some(true);
-                                }
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        let counter = match self.hits.len() {
-                                            0 => "Inga träffar".into(),
-                                            n => format!("{} / {n} träffar", self.hit + 1),
-                                        };
-                                        ui.label(RichText::new(counter).color(palette::MUTED));
-                                    },
-                                );
-                            });
-                            if !self.hits.is_empty() {
-                                pick = pick.or(self.hit_rows(ui, step.is_some() || changed));
-                            }
-                        });
+            let rect = popup(ui, "sökträffar", anchor, anchor.width(), |ui| {
+                ui.horizontal(|ui| {
+                    let many = self.hits.len() > 1;
+                    if icon_button(ui, many, Icon::Up, "Föregående träff (↑)") {
+                        step = Some(false);
+                    }
+                    if icon_button(ui, many, Icon::Down, "Nästa träff (↓)") {
+                        step = Some(true);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let counter = match self.hits.len() {
+                            0 => "Inga träffar".into(),
+                            n => format!("{} / {n} träffar", self.hit + 1),
+                        };
+                        ui.label(RichText::new(counter).color(palette::MUTED));
+                    });
                 });
-            // A click anywhere else puts the list away.
-            let rect = list.response.rect;
-            let outside = ui.input(|i| {
-                i.pointer.any_pressed()
-                    && i.pointer
-                        .interact_pos()
-                        .is_some_and(|p| !rect.contains(p) && !anchor.contains(p))
+                if !self.hits.is_empty() {
+                    pick = pick.or(self.hit_rows(ui, step.is_some() || changed));
+                }
             });
-            if outside {
+            // A click anywhere else puts the list away.
+            if clicked_outside(ui, rect, anchor) {
                 self.list_open = false;
                 self.search_shown = None;
             }
@@ -868,6 +837,121 @@ fn icon_button(ui: &mut Ui, enabled: bool, icon: Icon, label: &str) -> bool {
     let color = if enabled { INK } else { palette::MUTED };
     paint_icon(ui, response.rect, icon, color);
     response.on_hover_text(label).clicked()
+}
+/// A scrolling list of people, ten rows high, with their years at the
+/// right. `current` is highlighted and, with `follow`, scrolled into view.
+/// Returns the row that was clicked.
+fn person_rows(
+    ui: &mut Ui,
+    db: &Archive,
+    ids: &[String],
+    current: Option<usize>,
+    offset: &mut f32,
+    follow: bool,
+    salt: &str,
+) -> Option<usize> {
+    const ROW: f32 = 26.;
+    const SHOWN: usize = 10;
+    let view = ROW * ids.len().min(SHOWN) as f32;
+    if follow && current.is_some() {
+        let top = ROW * current.unwrap_or(0) as f32;
+        *offset = offset.clamp(top + ROW - view, top);
+    }
+    let mut picked = None;
+    ui.add_space(2.);
+    // The list's height counts the row spacing too, so rows sit edge to edge.
+    ui.spacing_mut().item_spacing.y = 0.;
+    let output = egui::ScrollArea::vertical()
+        .id_salt(salt)
+        .max_height(view)
+        .auto_shrink([false, true])
+        .vertical_scroll_offset(*offset)
+        .show_rows(ui, ROW, ids.len(), |ui, rows| {
+            for i in rows {
+                let p = &db.people[&ids[i]];
+                let (rect, response) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), ROW),
+                    egui::Sense::click(),
+                );
+                if Some(i) == current || response.hovered() {
+                    let fill = if Some(i) == current {
+                        palette::SAGE_TINT
+                    } else {
+                        ui.visuals().widgets.hovered.weak_bg_fill
+                    };
+                    ui.painter().rect_filled(rect, 6, fill);
+                }
+                let years = ui.painter().layout_no_wrap(
+                    p.lifespan(),
+                    egui::TextStyle::Small.resolve(ui.style()),
+                    palette::MUTED,
+                );
+                let inner = rect.shrink2(egui::vec2(6., 0.));
+                let name = ui.fonts(|f| {
+                    let mut job = egui::text::LayoutJob::simple_singleline(
+                        p.name.clone(),
+                        egui::TextStyle::Body.resolve(ui.style()),
+                        INK,
+                    );
+                    job.wrap = egui::text::TextWrapping::truncate_at_width(
+                        (inner.width() - years.size().x - 8.).max(30.),
+                    );
+                    f.layout_job(job)
+                });
+                let painter = ui.painter();
+                painter.galley(
+                    egui::pos2(inner.left(), inner.center().y - name.size().y / 2.),
+                    name,
+                    INK,
+                );
+                painter.galley(
+                    egui::pos2(
+                        inner.right() - years.size().x,
+                        inner.center().y - years.size().y / 2.,
+                    ),
+                    years,
+                    palette::MUTED,
+                );
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &p.name)
+                });
+                if response.clicked() {
+                    picked = Some(i);
+                }
+            }
+        });
+    *offset = output.state.offset.y;
+    ui.add_space(4.);
+    picked
+}
+/// A list that drops down below `anchor` and floats over the tree.
+fn popup(ui: &Ui, id: &str, anchor: egui::Rect, width: f32, add: impl FnOnce(&mut Ui)) -> egui::Rect {
+    egui::Area::new(egui::Id::new(id))
+        .order(egui::Order::Foreground)
+        .fixed_pos(anchor.left_bottom() + egui::vec2(0., 6.))
+        .show(ui.ctx(), |ui| {
+            egui::Frame::NONE
+                .fill(palette::SURFACE)
+                .stroke(egui::Stroke::new(1_f32, palette::RULE))
+                .corner_radius(12)
+                .shadow(ui.visuals().popup_shadow)
+                .inner_margin(egui::Margin::symmetric(8, 2))
+                .show(ui, |ui| {
+                    ui.set_width(width - 16.);
+                    add(ui);
+                });
+        })
+        .response
+        .rect
+}
+/// Whether a click landed outside both rectangles, which puts a list away.
+fn clicked_outside(ui: &Ui, list: egui::Rect, anchor: egui::Rect) -> bool {
+    ui.input(|i| {
+        i.pointer.any_pressed()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|p| !list.contains(p) && !anchor.contains(p))
+    })
 }
 fn history_arrow(ui: &mut Ui, enabled: bool, forward: bool, label: &str) -> bool {
     let response = ui.add_enabled(
