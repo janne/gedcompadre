@@ -622,6 +622,7 @@ impl Gallery {
                     } else {
                         item.caption.as_str()
                     };
+                    let mut close = false;
                     egui::Window::new(title)
                         .id(egui::Id::new("bildvisning"))
                         .open(&mut self.enlarged)
@@ -630,7 +631,11 @@ impl Gallery {
                         .default_size(picture * fit + egui::vec2(0., 36.))
                         .min_size(egui::vec2(260., 200.))
                         .show(ui.ctx(), |ui| {
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                close = ui
+                                    .button("Stäng")
+                                    .on_hover_text("Stäng bilden (Esc)")
+                                    .clicked();
                                 export = ui.button("Exportera…").clicked();
                                 copy = ui
                                     .button("Kopiera")
@@ -649,6 +654,9 @@ impl Gallery {
                             });
                             view_image(ui, texture, &mut self.view);
                         });
+                    if close {
+                        self.enlarged = false;
+                    }
                 }
             }
         }
